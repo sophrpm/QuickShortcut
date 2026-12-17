@@ -1,5 +1,15 @@
 """Public API for the Copiar feature package."""
 
+from src.features.copiar.conflicts import (
+    MTIME_TOLERANCE_SECONDS,
+    ConflictAction,
+    ConflictDecision,
+    ConflictInfo,
+    ConflictResolver,
+    ResolvedConflictEffect,
+    build_conflict_info,
+    evaluate_conflict_policy,
+)
 from src.features.copiar.models import (
     DestinationUnavailableError,
     InsufficientSpaceError,
@@ -29,17 +39,25 @@ from src.features.copiar.service import (
 
 __all__ = [
     "MAX_PARALLEL_WORKERS",
+    "MTIME_TOLERANCE_SECONDS",
+    "ConflictAction",
+    "ConflictDecision",
+    "ConflictInfo",
+    "ConflictResolver",
     "CopyService",
     "DestinationUnavailableError",
     "InsufficientSpaceError",
     "PlannedTransferItem",
+    "ResolvedConflictEffect",
     "SelfTransferError",
     "TransferCancelledError",
     "TransferItemResult",
     "TransferPlan",
     "TransferProgress",
     "TransferReport",
+    "build_conflict_info",
     "compute_path_size",
+    "evaluate_conflict_policy",
     "execute_copy",
     "execute_transfer",
     "fast_scan_tree",

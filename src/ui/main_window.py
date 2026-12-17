@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src import __version__
 from src.config.models import (
     ActionCategory,
     ActionType,
@@ -40,6 +41,8 @@ from src.config.models import (
     ThemeMode,
 )
 from src.shared.hotkeys import format_hotkey_display
+from src.features.copiar.conflicts import ConflictDecision, ConflictInfo
+from src.features.copiar.ui import FileConflictDialog
 from src.features.syncer.ui import SyncerWindow
 from src.ui import resolve_asset_path
 from src.ui.components import (
@@ -157,7 +160,7 @@ class MainWindow(QMainWindow):
         self._nav_buttons: dict[str, SidebarNavButton] = {}
         self._section_headers: list[QLabel] = []
 
-        self.setWindowTitle("QuickShortcut")
+        self.setWindowTitle(f"QuickShortcut v{__version__}")
         self.resize(1260, 740)
         self.setMinimumSize(1020, 580)
         icon_path = resolve_asset_path("assets/icon.ico")
@@ -184,7 +187,7 @@ class MainWindow(QMainWindow):
         sb_layout.setContentsMargins(12, 16, 12, 14)
         sb_layout.setSpacing(4)
 
-        # Brand Header: Orb + "QS" / "Shortcuts v2.0" + Collapse Toggle Button
+        # Brand Header: Orb + "QS" / "QuickShortcut v<version>" + Collapse Toggle Button
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
 
@@ -197,7 +200,7 @@ class MainWindow(QMainWindow):
         bt_col.setSpacing(0)
         self._brand_title = QLabel("QS")
         self._brand_title.setStyleSheet("font-size: 14pt; font-weight: 800;")
-        self._brand_sub = QLabel("QuickShortcut v1.1.0")
+        self._brand_sub = QLabel(f"QuickShortcut v{__version__}")
         self._brand_sub.setStyleSheet(f"font-size: 8pt; color: {self._palette['muted']};")
         bt_col.addWidget(self._brand_title)
         bt_col.addWidget(self._brand_sub)
@@ -1005,6 +1008,17 @@ class MainWindow(QMainWindow):
         )
         dialog.exec()
         return dialog.confirmed
+
+    def ask_file_conflict(self, conflict: ConflictInfo) -> ConflictDecision:
+        """Display the file-system conflict modal (Overwrite / Rename / Skip / Cancel)."""
+        dialog = FileConflictDialog(
+            conflict=conflict,
+            palette=self._palette,
+            is_dark=self._effective_theme == "dark",
+            parent=self,
+        )
+        dialog.exec()
+        return dialog.decision
 
     def pick_destination_folder(self, title: str, initial_dir: str = "") -> str | None:
         """Open the native Windows File Explorer folder picker cleanly in the foreground."""

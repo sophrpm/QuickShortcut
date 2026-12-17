@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.config.models import AppSettings
+from src import __version__
 from src.features.syncer import (
     CompareMode,
     DeletionMode,
@@ -188,7 +189,7 @@ class SyncerWindow(QMainWindow):
         self._model = SyncTableModel(palette, is_dark, self)
         self._model.selection_changed.connect(self._update_stats_bar)
 
-        self.setWindowTitle("Syncer — QuickShortcut")
+        self.setWindowTitle(f"Syncer — QuickShortcut v{__version__}")
         self.resize(1300, 790)
         self.setMinimumSize(1020, 620)
         icon_path = resolve_asset_path("assets/icon.ico")

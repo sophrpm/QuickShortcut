@@ -1,12 +1,15 @@
-# QuickShortcut `v1.1.1`
+# QuickShortcut `v1.1.2`
 
 Aplicación de escritorio **modular, ligera y ultrarrápida para Windows** construida con **PySide6 (Qt 6)** y APIs nativas **Win32** que automatiza flujos diarios mediante **atajos de teclado globales**: mover/copiar a **200–300+ MB/s**, crear carpetas, sincronizar discos con **Syncer**, lanzar programas y controlar ventanas y energía del sistema.
 
 ---
 
-## Novedades en `v1.1.1`
+## Novedades en `v1.1.2`
 
-* **Arquitectura modular por carpetas de función (Vertical Slices):** Se refactorizaron todos los archivos monolíticos en paquetes independientes bajo `src/features/` (`mover`, `copiar`, `carpetas`, `programas`, `sistema`, `syncer` y `syncer/ui`), con infraestructura compartida en `src/shared/` (`io_engine`, `win32_explorer`, `hotkeys`), composición central en `src/app/` y diseño UI modular en `src/ui/{theme,components,views}`.
+* **Resolución comparativa avanzada de conflictos al copiar (`src/features/copiar/conflicts.py` + `FileConflictDialog`):** Al copiar elementos que ya existen en destino, QuickShortcut abre una ventana comparativa en español con vista previa/ícono, fecha relativa (`Más reciente` / `Más antiguo`) y tamaño (`Mismo tamaño` / `Más pequeño` / `Más grande`), 5 acciones rápidas (**Sobrescribir**, **Sobrescribir todos**, **Omitir**, **Omitir todos**, **Conservar ambos**) y 6 reglas avanzadas en lote (**Sobrescribir todos los más antiguos**, **Reemplazar todos los más pequeños**, **Reemplazar si el tamaño es diferente**, **Renombrar todos los archivos copiados**, **Renombrar todos los archivos de destino** y **Renombrar todos los destinos más antiguos**).
+* **Documentación arquitectónica oficial ([ARCHITECTURE.md](ARCHITECTURE.md)):** Guía completa del árbol modular, reglas de dependencias DAG, flujo de hilos, motor I/O y checklist de verificación para desarrolladores y agentes IA.
+* **Versión unificada en toda la interfaz Qt:** Barra lateral, títulos de ventana (`MainWindow` y `SyncerWindow`), bandeja del sistema, textos legales y metadatos PE sincronizados dinámicamente desde `src.__version__`.
+* **Arquitectura modular por carpetas de función (Vertical Slices):** Paquetes independientes bajo `src/features/` (`mover`, `copiar`, `carpetas`, `programas`, `sistema`, `syncer` y `syncer/ui`), con infraestructura compartida en `src/shared/` (`io_engine`, `win32_explorer`, `hotkeys`), composición central en `src/app/` y diseño UI modular en `src/ui/{theme,components,views}`.
 * **Motor I/O nativo de alta velocidad (200–300+ MB/s hasta saturación NVMe/SSD):** Nuevo motor unificado en `src/shared/io_engine/` compartido por los atajos de **Mover / Copiar** y **Syncer**:
   * **Pipeline de doble búfer sin caché (`FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN`)** para archivos `>= 4 MB`: dos búferes de **8 MB** alineados a página de 4 KB con `VirtualAlloc` (hilo lector + hilo escritor simultáneos), preasignación contigua NTFS (`SetFileInformationByHandle` con `FileAllocationInfo`), truncado exacto (`FileEndOfFileInfo`) y preservación exacta de fechas (`SetFileTime`).
   * **Cero cuello de botella del GIL en progreso:** Reporta avance por bloques de 8 MB (~38 llamadas/s a 300 MB/s frente a ~5,000/s con callbacks de 64 KB) y usa `kernel32.CopyFileW` sin callbacks para archivos `< 4 MB`.
@@ -22,7 +25,7 @@ Aplicación de escritorio **modular, ligera y ultrarrápida para Windows** const
   * Explorador de Windows / Escritorio vía COM `Shell.Application` (sin usar portapapeles).
   * **Everything** mediante lectura directa de `SysListView32` entre procesos (sin portapapeles).
   * Cualquier explorador de terceros vía captura segura `CF_HDROP` restaurando el portapapeles original.
-  * Protección anti-sobrescritura (renombrado automático por colisión), verificación previa de espacio libre y **Deshacer último movimiento**.
+  * **Resolución comparativa de conflictos al copiar (`FileConflictDialog`):** compara origen y destino con vista previa, fechas y tamaños, ofreciendo **Sobrescribir / Sobrescribir todos / Omitir / Omitir todos / Conservar ambos** y 6 reglas de lote (más antiguos, más pequeños, tamaño diferente, renombrar copiados, renombrar destino o renombrar destinos más antiguos), verificación previa de espacio libre y **Deshacer último movimiento**.
 * **Soporte para exploradores elevados (Administrador / UIPI):** Detecta automáticamente discrepancias de elevación (p. ej. Everything con `run_as_admin=1`), ofrece reiniciar elevado y, con *Siempre Admin* + *Inicio automático*, crea una tarea programada de Windows sin aviso UAC.
 * **Crear carpetas con un atajo (`src/features/carpetas`):** Crea directorios simples o subcarpetas anidadas en ruta fija o seleccionando ubicación al momento, con validación estricta de nombres Windows.
 * **Syncer — Sincronización ultrarrápida de carpetas (`src/features/syncer`):**
@@ -36,17 +39,18 @@ Aplicación de escritorio **modular, ligera y ultrarrápida para Windows** const
 
 ---
 
-## Arquitectura del proyecto (`v1.1.1`)
+## Arquitectura del proyecto (`v1.1.2`)
 
 ```text
 quick_move_app/
-├── pyproject.toml                  # Metadatos v1.1.1 + reglas Ruff, Mypy y Pytest
+├── ARCHITECTURE.md                 # Fuente única de verdad arquitectónica (v1.1.2)
+├── pyproject.toml                  # Metadatos v1.1.2 + reglas Ruff, Mypy y Pytest
 ├── QUALITY_RULES.md                # Estándares de arquitectura, calidad y rendimiento I/O
 ├── .editorconfig                   # Convenciones de formato del editor
-├── README.md                       # Documentación principal (v1.1.1)
+├── README.md                       # Documentación principal (v1.1.2)
 ├── Quick.md                        # Referencia técnica extendida
 ├── src/
-│   ├── __init__.py                 # __version__ = "1.1.1"
+│   ├── __init__.py                 # __version__ = "1.1.2"
 │   ├── main.py                     # Punto de entrada ligero (Qt + instancia única)
 │   ├── app/                        # Composición y orquestación de aplicación
 │   │   ├── application.py          # QuickMoveApplication
@@ -88,7 +92,7 @@ quick_move_app/
     └── test_high_speed_io.py       # Pruebas del motor I/O sin búfer y paquetes modulares
 ```
 
-Para detalles adicionales de flujos y mantenimiento, consulta **[QUALITY_RULES.md](QUALITY_RULES.md)** y **[Quick.md](Quick.md)**.
+Para la referencia arquitectónica completa (diagramas, reglas de dependencias, flujo de hilos y guía de extensión), consulta **[ARCHITECTURE.md](ARCHITECTURE.md)**, **[QUALITY_RULES.md](QUALITY_RULES.md)** y **[Quick.md](Quick.md)**.
 
 ---
 
@@ -145,7 +149,7 @@ mypy src
 ```
 
 Genera:
-* `dist\QuickShortcut.exe` (con ícono y metadatos PE `v1.1.1` de [version_info.txt](version_info.txt))
+* `dist\QuickShortcut.exe` (con ícono y metadatos PE `v1.1.2` de [version_info.txt](version_info.txt))
 * `dist\SHA256SUMS.txt`
 
 ---
@@ -153,8 +157,8 @@ Genera:
 ## 5. Instalador para Windows (Inno Setup 6+)
 
 1. Revisa [LICENSE.txt](LICENSE.txt) (Licencia MIT), [version_info.txt](version_info.txt) e [installer/QuickShortcut.iss](installer/QuickShortcut.iss).
-2. Genera el instalador Windows (`QuickShortcut-Setup-1.1.1.exe`):
+2. Genera el instalador Windows (`QuickShortcut-Setup-1.1.2.exe`):
    ```powershell
    iscc installer\QuickShortcut.iss
    ```
-3. Publica una etiqueta `v1.1.1` para disparar la compilación y liberación automatizada en [.github/workflows/release.yml](.github/workflows/release.yml) o utiliza la plantilla de [WinGet](packaging/winget/QuickMoveShortcuts.manifest.yaml).
+3. Publica una etiqueta `v1.1.2` para disparar la compilación y liberación automatizada en [.github/workflows/release.yml](.github/workflows/release.yml) o utiliza la plantilla de [WinGet](packaging/winget/QuickMoveShortcuts.manifest.yaml).

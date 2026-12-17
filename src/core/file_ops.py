@@ -5,6 +5,10 @@ from __future__ import annotations
 from src.features.carpetas import create_directory, validate_folder_name
 from src.features.copiar import (
     MAX_PARALLEL_WORKERS,
+    ConflictAction,
+    ConflictDecision,
+    ConflictInfo,
+    ConflictResolver,
     DestinationUnavailableError,
     InsufficientSpaceError,
     SelfTransferError,
@@ -33,6 +37,10 @@ __all__ = [
     "COPY_BUFFER_BYTES",
     "MAX_PARALLEL_WORKERS",
     "PROGRESS_EMIT_INTERVAL_SEC",
+    "ConflictAction",
+    "ConflictDecision",
+    "ConflictInfo",
+    "ConflictResolver",
     "DestinationUnavailableError",
     "InsufficientSpaceError",
     "SelfTransferError",

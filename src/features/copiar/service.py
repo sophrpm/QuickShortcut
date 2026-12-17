@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from src.config.models import ActionType
+from src.features.copiar.conflicts import ConflictAction, ConflictResolver
 from src.features.copiar.models import (
     DestinationUnavailableError,
     TransferProgress,
@@ -31,6 +32,8 @@ def execute_transfer(
     progress_callback: Callable[[TransferProgress], None] | None = None,
     cancel_event: threading.Event | None = None,
     max_workers: int | None = None,
+    conflict_resolver: ConflictResolver | None = None,
+    default_conflict_action: ConflictAction = ConflictAction.RENAME,
 ) -> TransferReport:
     """Move or copy selected files and folders with Win32 FastScan + 200-300+ MB/s I/O."""
     start_ts = time.perf_counter()
@@ -63,6 +66,8 @@ def execute_transfer(
         action=action,
         report=report,
         cancel_event=cancel_event,
+        conflict_resolver=conflict_resolver,
+        default_conflict_action=default_conflict_action,
     )
     if not plan.items:
         report.elapsed_seconds = time.perf_counter() - start_ts
@@ -116,6 +121,8 @@ def execute_copy(
     progress_callback: Callable[[TransferProgress], None] | None = None,
     cancel_event: threading.Event | None = None,
     max_workers: int | None = None,
+    conflict_resolver: ConflictResolver | None = None,
+    default_conflict_action: ConflictAction = ConflictAction.RENAME,
 ) -> TransferReport:
     """Copy selected files and folders to ``destination`` at maximum throughput."""
     return execute_transfer(
@@ -125,6 +132,8 @@ def execute_copy(
         progress_callback=progress_callback,
         cancel_event=cancel_event,
         max_workers=max_workers,
+        conflict_resolver=conflict_resolver,
+        default_conflict_action=default_conflict_action,
     )
 
 
@@ -139,6 +148,8 @@ class CopyService:
         progress_callback: Callable[[TransferProgress], None] | None = None,
         cancel_event: threading.Event | None = None,
         max_workers: int | None = None,
+        conflict_resolver: ConflictResolver | None = None,
+        default_conflict_action: ConflictAction = ConflictAction.RENAME,
     ) -> TransferReport:
         return execute_copy(
             sources=sources,
@@ -146,4 +157,6 @@ class CopyService:
             progress_callback=progress_callback,
             cancel_event=cancel_event,
             max_workers=max_workers,
+            conflict_resolver=conflict_resolver,
+            default_conflict_action=default_conflict_action,
         )

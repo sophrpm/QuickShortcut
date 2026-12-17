@@ -1,6 +1,6 @@
 # Quick.md — Arquitectura, Inventario Técnico y Guía de Mantenimiento
 
-Documento técnico de referencia completa para **QuickShortcuts (v2.0.0)**. Contiene el árbol de archivos, la arquitectura por capas, el inventario detallado de módulos y funciones, los flujos de ejecución, la guía de distribución en servicios y las instrucciones de mantenimiento.
+Documento técnico de referencia para **QuickShortcut (`v1.1.2`)** (para la arquitectura modular vigente consulta [ARCHITECTURE.md](ARCHITECTURE.md)). Contiene el inventario de módulos, flujos de ejecución e instrucciones de mantenimiento.
 
 ---
 
@@ -19,7 +19,7 @@ quick_move_app/
 │   └── winget/
 │       └── QuickMoveShortcuts.manifest.yaml # Plantilla oficial de manifiesto para WinGet
 ├── src/
-│   ├── __init__.py                         # Versión del paquete (__version__ = "2.0.0")
+│   ├── __init__.py                         # Versión del paquete (__version__ = "1.1.2")
 │   ├── main.py                             # Orquestador QuickMoveApplication, hilos, mutex y despacho UI
 │   ├── config/
 │   │   ├── __init__.py
@@ -217,7 +217,7 @@ La aplicación sigue una arquitectura estricta en 4 capas unidireccionales:
    * `src/__init__.py` (`__version__`)
    * `pyproject.toml` (`version`)
    * `version_info.txt` (`filevers`, `prodvers`, `FileVersion`, `ProductVersion`)
-   * `installer/QuickMoveShortcuts.iss` (`MyAppVersion`)
+   * `installer/QuickShortcut.iss` (`MyAppVersion`)
    * `packaging/winget/QuickMoveShortcuts.manifest.yaml` (`PackageVersion`, `InstallerUrl`, `InstallerSha256`)
 2. Ejecutar pruebas y verificación local:
    ```powershell
@@ -226,8 +226,8 @@ La aplicación sigue una arquitectura estricta en 4 capas unidireccionales:
    ```
 3. Crear etiqueta y publicar:
    ```powershell
-   git tag v2.0.1
-   git push origin v2.0.1
+   git tag v1.1.2
+   git push origin v1.1.2
    ```
 
 ### Diagnóstico rápido de incidencias

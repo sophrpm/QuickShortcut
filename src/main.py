@@ -12,6 +12,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from src import __version__
 from src.app import (
     APP_USER_MODEL_ID,
     SINGLE_INSTANCE_MUTEX,
@@ -34,6 +35,7 @@ def main() -> int:
 
     qt_app = QApplication(sys.argv)
     qt_app.setApplicationName(APP_NAME)
+    qt_app.setApplicationVersion(__version__)
     qt_app.setQuitOnLastWindowClosed(False)
     qt_app.setWindowIcon(load_tray_qicon())
 

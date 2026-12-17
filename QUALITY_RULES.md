@@ -1,4 +1,4 @@
-# Reglas de Calidad, Arquitectura y Optimización de Servicios — QuickShortcut (v1.1.1)
+# Reglas de Calidad, Arquitectura y Optimización de Servicios — QuickShortcut (v1.1.2)
 
 Este documento establece los estándares obligatorios de arquitectura, calidad de código y rendimiento para mantener **QuickShortcut** limpio, escalable, mantenible y capaz de sostener transferencias de **200–300+ MB/s**.
 

@@ -3,7 +3,7 @@
 # Documentación oficial: https://learn.microsoft.com/windows/package-manager/package/manifest
 
 PackageIdentifier: QuickShortcut.QuickShortcut
-PackageVersion: 1.1.1
+PackageVersion: 1.1.2
 PackageLocale: es-ES
 Publisher: QuickShortcut
 PublisherUrl: https://tudominio.com
@@ -30,7 +30,7 @@ Installers:
   - Architecture: x64
     InstallerType: inno
     Scope: machine
-    InstallerUrl: https://github.com/TU-USUARIO/quickshortcut/releases/download/v1.1.1/QuickShortcut-Setup-1.1.1.exe
+    InstallerUrl: https://github.com/TU-USUARIO/quickshortcut/releases/download/v1.1.2/QuickShortcut-Setup-1.1.2.exe
     InstallerSha256: REEMPLAZAR_CON_SHA256_DE_DIST_SHA256SUMS_TXT
     UpgradeBehavior: install
 ManifestType: singleton

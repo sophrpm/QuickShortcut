@@ -8,6 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
 
+from src import __version__
 from src.ui import resolve_asset_path
 from src.utils.logger import get_logger
 
@@ -91,7 +92,7 @@ class TrayIconManager:
 
         icon = load_tray_qicon()
         tray = QSystemTrayIcon(icon, self._parent)
-        tray.setToolTip(APP_NAME)
+        tray.setToolTip(f"{APP_NAME} v{__version__}")
 
         menu = QMenu()
         open_act = menu.addAction("Abrir")

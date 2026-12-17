@@ -10,6 +10,8 @@ from uuid import uuid4
 from src.config.models import ActionType, AppSettings, Shortcut
 from src.features.carpetas import create_directory, validate_folder_name
 from src.features.copiar import (
+    ConflictDecision,
+    ConflictInfo,
     DestinationUnavailableError,
     TransferItemResult,
     TransferProgress,
@@ -36,6 +38,7 @@ class ActionHostProtocol(Protocol):
     def notify_safe(self, title: str, message: str) -> None: ...
     def record_activity(self, hotkey: str, action_label: str, summary: str, success: bool) -> None: ...
     def request_confirmation_sync(self, title: str, action_label: str, detail_message: str) -> bool: ...
+    def request_conflict_decision_sync(self, conflict: ConflictInfo) -> ConflictDecision: ...
     def request_destination_folder_sync(self, title: str, initial_dir: str = "") -> str | None: ...
     def request_create_folder_name_sync(self, parent_dir: str) -> tuple[str, bool] | None: ...
     def offer_admin_restart(self) -> bool: ...
@@ -218,20 +221,34 @@ class ActionDispatcher:
         transfer_id = uuid4().hex
         cancel_event = threading.Event()
         source_parent = str(Path(selected_paths[0]).parent)
-        self._host.open_transfer_progress(
-            transfer_id,
-            {
-                "action": shortcut.action,
-                "source_summary": source_parent,
-                "destination": target_destination,
-                "item_count": len(selected_paths),
-                "cancel_event": cancel_event,
-            },
-        )
+        progress_opened = False
+        progress_spec: dict[str, object] = {
+            "action": shortcut.action,
+            "source_summary": source_parent,
+            "destination": target_destination,
+            "item_count": len(selected_paths),
+            "cancel_event": cancel_event,
+        }
+
+        def _ensure_progress_opened() -> None:
+            nonlocal progress_opened
+            if not progress_opened and not self._host.is_shutting_down:
+                progress_opened = True
+                self._host.open_transfer_progress(transfer_id, progress_spec)
 
         def _on_progress(progress: TransferProgress) -> None:
-            if not self._host.is_shutting_down:
+            if self._host.is_shutting_down:
+                return
+            # Defer opening progress window until actual transfer starts so conflict prompts stay uncluttered
+            if progress.phase == "transferring" or progress_opened:
+                _ensure_progress_opened()
                 self._host.update_transfer_progress(transfer_id, progress)
+
+        conflict_resolver = (
+            self._host.request_conflict_decision_sync
+            if shortcut.action is ActionType.COPY
+            else None
+        )
 
         try:
             report = execute_transfer(
@@ -240,8 +257,10 @@ class ActionDispatcher:
                 action=shortcut.action,
                 progress_callback=_on_progress,
                 cancel_event=cancel_event,
+                conflict_resolver=conflict_resolver,
             )
-            self._host.finish_transfer_progress(transfer_id, report)
+            if progress_opened:
+                self._host.finish_transfer_progress(transfer_id, report)
 
             if shortcut.action is ActionType.MOVE and report.succeeded:
                 self._host.record_last_move_items(list(report.succeeded))

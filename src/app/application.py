@@ -16,7 +16,14 @@ from src.app.action_dispatcher import ActionDispatcher, build_system_confirmatio
 from src.app.signal_bridge import UiSignalBridge
 from src.config.models import ActionType, ActivityEntry, AppSettings, Shortcut, ThemeMode
 from src.config.storage import ShortcutStorage
-from src.features.copiar import TransferItemResult, TransferProgress, TransferReport
+from src.features.copiar import (
+    ConflictAction,
+    ConflictDecision,
+    ConflictInfo,
+    TransferItemResult,
+    TransferProgress,
+    TransferReport,
+)
 from src.features.mover import undo_move_batch
 from src.features.programas import launch_program
 from src.features.sistema import (
@@ -121,6 +128,7 @@ class QuickMoveApplication:
         self._bridge.ui_state_dirty.connect(self._push_ui_state, queued)
         self._bridge.notify_requested.connect(self._notify_on_ui_thread, queued)
         self._bridge.confirm_requested.connect(self._prompt_confirmation_on_ui_thread, queued)
+        self._bridge.conflict_requested.connect(self._prompt_conflict_on_ui_thread, queued)
         self._bridge.pick_folder_requested.connect(self._pick_folder_on_ui_thread, queued)
         self._bridge.create_folder_requested.connect(self._prompt_create_folder_on_ui_thread, queued)
         self._bridge.syncer_requested.connect(self._open_syncer_on_ui_thread, queued)
@@ -645,6 +653,33 @@ class QuickMoveApplication:
             done_event.wait()
             return bool(payload["confirmed"])
 
+    def _prompt_conflict_on_ui_thread(
+        self,
+        conflict: ConflictInfo,
+        payload: dict[str, object],
+    ) -> None:
+        event: threading.Event = payload["event"]  # type: ignore[assignment]
+        try:
+            payload["decision"] = self._window.ask_file_conflict(conflict)
+        finally:
+            event.set()
+
+    def _request_conflict_decision_sync(self, conflict: ConflictInfo) -> ConflictDecision:
+        if self._shutting_down:
+            return ConflictDecision(action=ConflictAction.CANCEL)
+        with self._confirm_lock:
+            done_event = threading.Event()
+            payload: dict[str, object] = {
+                "event": done_event,
+                "decision": ConflictDecision(action=ConflictAction.CANCEL),
+            }
+            self._bridge.conflict_requested.emit(conflict, payload)
+            done_event.wait()
+            decision = payload.get("decision")
+            if isinstance(decision, ConflictDecision):
+                return decision
+            return ConflictDecision(action=ConflictAction.CANCEL)
+
     def _pick_folder_on_ui_thread(
         self,
         title: str,
@@ -773,6 +808,9 @@ class QuickMoveApplication:
 
     def request_confirmation_sync(self, title: str, action_label: str, detail_message: str) -> bool:
         return self._request_confirmation_sync(title, action_label, detail_message)
+
+    def request_conflict_decision_sync(self, conflict: ConflictInfo) -> ConflictDecision:
+        return self._request_conflict_decision_sync(conflict)
 
     def request_destination_folder_sync(self, title: str, initial_dir: str = "") -> str | None:
         return self._request_destination_folder_sync(title=title, initial_dir=initial_dir)

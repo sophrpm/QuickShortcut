@@ -13,6 +13,7 @@ from src.features.copiar.models import (
     TransferItemResult,
     TransferReport,
 )
+from src.features.copiar.planner import resolve_collision
 from src.shared.io_engine import (
     LARGE_FILE_THRESHOLD_BYTES,
     IOTransferCancelledError,
@@ -55,6 +56,25 @@ def execute_copy_item(
 
     Returns True if the copy phase completed with zero errors and was not cancelled.
     """
+    # Apply deferred destination target renames (RENAME_TARGET / RENAME_OLDER_TARGET)
+    # before writing new files so planning never mutates disk on cancel or ENOSPC.
+    for existing_dst, backup_dst in item.pre_renames:
+        if not existing_dst.exists():
+            continue
+        final_backup = (
+            resolve_collision(
+                backup_dst.parent, existing_dst.name, is_dir=existing_dst.is_dir()
+            )
+            if backup_dst.exists()
+            else backup_dst
+        )
+        try:
+            existing_dst.rename(final_backup)
+            logger.info("Renamed existing target '%s' -> '%s'", existing_dst, final_backup)
+        except OSError as exc:
+            report.errors.append(format_file_error(existing_dst, exc))
+            return False
+
     try:
         for dir_path in item.dir_paths:
             dir_path.mkdir(parents=True, exist_ok=True)
@@ -80,8 +100,8 @@ def execute_copy_item(
     err_lock = threading.Lock()
     was_cancelled = threading.Event()
 
-    def _copy_one(task: tuple[Path, Path, int]) -> None:
-        src_f, dst_f, f_size = task
+    def _copy_one(task: tuple[Path, Path, int, bool]) -> None:
+        src_f, dst_f, f_size, allow_overwrite = task
         name = src_f.name
         is_large = f_size >= LARGE_FILE_THRESHOLD_BYTES
         try:
@@ -89,7 +109,7 @@ def execute_copy_item(
                 str(src_f),
                 str(dst_f),
                 size_hint=f_size,
-                fail_if_exists=True,
+                fail_if_exists=not allow_overwrite,
                 cancel_event=cancel_event,
                 on_bytes=(lambda delta, n=name: tracker.add_bytes(delta, n)) if is_large else None,
             )
@@ -98,7 +118,7 @@ def execute_copy_item(
             was_cancelled.set()
             raise
 
-    def _handle_err(task: tuple[Path, Path, int], exc: Exception) -> None:
+    def _handle_err(task: tuple[Path, Path, int, bool], exc: Exception) -> None:
         if isinstance(exc, IOTransferCancelledError):
             was_cancelled.set()
             return
@@ -142,6 +162,12 @@ def execute_copy_item(
             item.renamed,
         )
         report.succeeded.append(
-            TransferItemResult(source=item.source, destination=item.target, renamed=item.renamed)
+            TransferItemResult(
+                source=item.source,
+                destination=item.target,
+                renamed=item.renamed,
+                overwritten=item.overwritten,
+                target_renamed=item.target_renamed,
+            )
         )
     return True

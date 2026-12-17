@@ -10,6 +10,14 @@ from pathlib import Path
 from typing import Sequence
 
 from src.config.models import ActionType
+from src.features.copiar.conflicts import (
+    ConflictAction,
+    ConflictDecision,
+    ConflictResolver,
+    ResolvedConflictEffect,
+    build_conflict_info,
+    evaluate_conflict_policy,
+)
 from src.features.copiar.models import (
     DestinationUnavailableError,
     InsufficientSpaceError,
@@ -168,21 +176,86 @@ def _safe_file_size(path: Path) -> int:
         return 0
 
 
+def _is_same_resolved_path(src: Path, dst: Path) -> bool:
+    try:
+        return src.resolve() == dst.resolve()
+    except OSError:
+        return False
+
+
+class _ConflictSession:
+    """Tracks interactive or default conflict decisions across a transfer batch."""
+
+    def __init__(
+        self,
+        resolver: ConflictResolver | None,
+        default_action: ConflictAction,
+    ) -> None:
+        self._resolver = resolver
+        self._default_action = default_action
+        self._remembered: ConflictAction | None = None
+
+    def decide(
+        self,
+        source: Path,
+        destination: Path,
+        *,
+        is_dir: bool,
+        remaining_conflicts: int = 0,
+    ) -> ResolvedConflictEffect:
+        info = build_conflict_info(
+            source,
+            destination,
+            is_dir=is_dir,
+            remaining_conflicts=remaining_conflicts,
+        )
+        if self._remembered is not None:
+            return evaluate_conflict_policy(self._remembered, info)
+        if self._resolver is None:
+            return evaluate_conflict_policy(self._default_action, info)
+
+        decision: ConflictDecision = self._resolver(info)
+        if decision.apply_to_all and decision.action is not ConflictAction.CANCEL:
+            self._remembered = decision.action
+        return evaluate_conflict_policy(decision.action, info)
+
+
+def _count_remaining_top_conflicts(
+    source_paths: Sequence[Path],
+    start_idx: int,
+    dest_path: Path,
+    reserved_lower: set[str],
+) -> int:
+    """Estimate how many later items in this batch will also collide with existing names."""
+    count = 0
+    seen_names = set(reserved_lower)
+    for later in source_paths[start_idx + 1 :]:
+        cand = dest_path / later.name
+        key = later.name.lower()
+        if cand.exists() or key in seen_names:
+            count += 1
+        seen_names.add(key)
+    return count
+
+
 def plan_transfer_batch(
     source_paths: Sequence[Path],
     dest_path: Path,
     action: ActionType,
     report: TransferReport,
     cancel_event: threading.Event | None = None,
+    conflict_resolver: ConflictResolver | None = None,
+    default_conflict_action: ConflictAction = ConflictAction.RENAME,
 ) -> TransferPlan:
-    """Validate sources, scan trees with Win32 FindFirstFileExW, and check free disk space."""
+    """Validate sources, resolve collisions interactively or via policy, and check disk space."""
     planned: list[PlannedTransferItem] = []
     required_disk_bytes = 0
     total_work_bytes = 0
     total_work_files = 0
     reserved_names: set[str] = set()
+    conflicts = _ConflictSession(conflict_resolver, default_conflict_action)
 
-    for src in source_paths:
+    for idx, src in enumerate(source_paths):
         if cancel_event is not None and cancel_event.is_set():
             report.cancelled = True
             return TransferPlan([], 0, 0, 0)
@@ -209,9 +282,76 @@ def plan_transfer_batch(
             except OSError:
                 pass
 
-        target = reserve_unique_target(dest_path, src.name, is_dir, reserved_names)
-        was_renamed = target.name != src.name
-        same_dev_move = action is ActionType.MOVE and is_same_device(src, dest_path)
+        direct_candidate = dest_path / src.name
+        has_collision = direct_candidate.exists() or (src.name.lower() in reserved_names)
+        allow_overwrite_top = False
+        was_renamed = False
+        top_target_renamed = False
+        pre_renames: list[tuple[Path, Path]] = []
+
+        if not has_collision:
+            target = direct_candidate
+            reserved_names.add(target.name.lower())
+        else:
+            remaining = _count_remaining_top_conflicts(
+                source_paths, idx, dest_path, reserved_names
+            )
+            effect = conflicts.decide(
+                src,
+                direct_candidate,
+                is_dir=is_dir,
+                remaining_conflicts=remaining,
+            )
+            if effect is ResolvedConflictEffect.CANCEL:
+                report.cancelled = True
+                return TransferPlan([], 0, 0, 0)
+            if effect is ResolvedConflictEffect.SKIP:
+                logger.info("User/policy skipped conflicting item '%s'.", src.name)
+                report.skipped.append(src)
+                continue
+            if effect is ResolvedConflictEffect.OVERWRITE:
+                if not is_dir and _is_same_resolved_path(src, direct_candidate):
+                    logger.info("Skipped overwriting identical file '%s' onto itself.", src)
+                    report.skipped.append(src)
+                    continue
+                # Guard against mismatched file <-> dir overwrite
+                if direct_candidate.exists() and (direct_candidate.is_dir() != is_dir):
+                    report.errors.append(
+                        f"No se puede sobrescribir '{src.name}' porque en el destino existe "
+                        f"{'una carpeta' if direct_candidate.is_dir() else 'un archivo'} con ese nombre."
+                    )
+                    continue
+                target = direct_candidate
+                reserved_names.add(target.name.lower())
+                allow_overwrite_top = True
+            elif effect is ResolvedConflictEffect.RENAME_TARGET:
+                if _is_same_resolved_path(src, direct_candidate):
+                    report.skipped.append(src)
+                    continue
+                if direct_candidate.exists():
+                    backup_target = reserve_unique_target(
+                        dest_path,
+                        direct_candidate.name,
+                        direct_candidate.is_dir(),
+                        reserved_names,
+                    )
+                    pre_renames.append((direct_candidate, backup_target))
+                    target = direct_candidate
+                    reserved_names.add(target.name.lower())
+                    top_target_renamed = True
+                else:
+                    target = reserve_unique_target(dest_path, src.name, is_dir, reserved_names)
+                    was_renamed = target.name != src.name
+            else:
+                target = reserve_unique_target(dest_path, src.name, is_dir, reserved_names)
+                was_renamed = target.name != src.name
+
+        same_dev_move = (
+            action is ActionType.MOVE
+            and not allow_overwrite_top
+            and not top_target_renamed
+            and is_same_device(src, dest_path)
+        )
 
         if same_dev_move:
             size_est = 0 if is_dir else _safe_file_size(src)
@@ -225,24 +365,83 @@ def plan_transfer_batch(
                     file_tasks=[],
                     dir_paths=[],
                     total_bytes=size_est,
+                    overwritten=False,
                 )
             )
             total_work_bytes += size_est
             total_work_files += 1
         else:
-            scanned_files, scanned_dirs, item_bytes = fast_scan_tree(src)
+            scanned_files, scanned_dirs, _raw_bytes = fast_scan_tree(src)
             dir_paths: list[Path] = []
-            file_tasks: list[tuple[Path, Path, int]] = []
+            file_tasks: list[tuple[Path, Path, int, bool]] = []
+            item_bytes = 0
+            any_child_overwritten = allow_overwrite_top and not is_dir
+            any_target_renamed = top_target_renamed
+            nested_reserved: dict[Path, set[str]] = {}
+
             if is_dir:
                 dir_paths.append(target)
                 for sub_dir in scanned_dirs:
                     rel = sub_dir.relative_to(src)
                     dir_paths.append(target / rel)
+
+                # Count nested collisions when merging into an existing destination folder
+                nested_collisions = (
+                    sum(1 for fp, _sz in scanned_files if (target / fp.relative_to(src)).exists())
+                    if allow_overwrite_top
+                    else 0
+                )
+                seen_nested = 0
                 for file_path, f_size in scanned_files:
+                    if cancel_event is not None and cancel_event.is_set():
+                        report.cancelled = True
+                        return TransferPlan([], 0, 0, 0)
                     rel = file_path.relative_to(src)
-                    file_tasks.append((file_path, target / rel, f_size))
+                    dst_file = target / rel
+                    if allow_overwrite_top and dst_file.exists():
+                        seen_nested += 1
+                        nested_rem = max(0, nested_collisions - seen_nested)
+                        sub_effect = conflicts.decide(
+                            file_path,
+                            dst_file,
+                            is_dir=False,
+                            remaining_conflicts=nested_rem,
+                        )
+                        if sub_effect is ResolvedConflictEffect.CANCEL:
+                            report.cancelled = True
+                            return TransferPlan([], 0, 0, 0)
+                        if sub_effect is ResolvedConflictEffect.SKIP:
+                            continue
+                        if sub_effect is ResolvedConflictEffect.OVERWRITE:
+                            if _is_same_resolved_path(file_path, dst_file):
+                                continue
+                            file_tasks.append((file_path, dst_file, f_size, True))
+                            item_bytes += f_size
+                            any_child_overwritten = True
+                        elif sub_effect is ResolvedConflictEffect.RENAME_TARGET:
+                            if _is_same_resolved_path(file_path, dst_file):
+                                continue
+                            parent_res = nested_reserved.setdefault(dst_file.parent, set())
+                            backup_child = reserve_unique_target(
+                                dst_file.parent, dst_file.name, False, parent_res
+                            )
+                            pre_renames.append((dst_file, backup_child))
+                            file_tasks.append((file_path, dst_file, f_size, False))
+                            item_bytes += f_size
+                            any_target_renamed = True
+                        else:
+                            parent_res = nested_reserved.setdefault(dst_file.parent, set())
+                            renamed_child = reserve_unique_target(
+                                dst_file.parent, dst_file.name, False, parent_res
+                            )
+                            file_tasks.append((file_path, renamed_child, f_size, False))
+                            item_bytes += f_size
+                    else:
+                        file_tasks.append((file_path, dst_file, f_size, False))
+                        item_bytes += f_size
             else:
-                file_tasks.append((src, target, item_bytes))
+                file_tasks.append((src, target, _raw_bytes, allow_overwrite_top))
+                item_bytes = _raw_bytes
 
             planned.append(
                 PlannedTransferItem(
@@ -254,6 +453,9 @@ def plan_transfer_batch(
                     file_tasks=file_tasks,
                     dir_paths=dir_paths,
                     total_bytes=item_bytes,
+                    overwritten=any_child_overwritten,
+                    pre_renames=pre_renames,
+                    target_renamed=any_target_renamed,
                 )
             )
             required_disk_bytes += item_bytes

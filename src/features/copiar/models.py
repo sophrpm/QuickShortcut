@@ -49,6 +49,8 @@ class TransferItemResult:
     source: Path
     destination: Path
     renamed: bool = False
+    overwritten: bool = False
+    target_renamed: bool = False
 
 
 @dataclass(slots=True)
@@ -60,9 +62,12 @@ class PlannedTransferItem:
     is_dir: bool
     renamed: bool
     same_device_move: bool
-    file_tasks: list[tuple[Path, Path, int]]
+    file_tasks: list[tuple[Path, Path, int, bool]]
     dir_paths: list[Path]
     total_bytes: int
+    overwritten: bool = False
+    pre_renames: list[tuple[Path, Path]] = field(default_factory=list)
+    target_renamed: bool = False
 
 
 @dataclass(slots=True)
@@ -85,6 +90,14 @@ class TransferReport:
     @property
     def renamed_count(self) -> int:
         return sum(1 for item in self.succeeded if item.renamed)
+
+    @property
+    def overwritten_count(self) -> int:
+        return sum(1 for item in self.succeeded if item.overwritten)
+
+    @property
+    def target_renamed_count(self) -> int:
+        return sum(1 for item in self.succeeded if item.target_renamed)
 
     @property
     def has_errors(self) -> bool:
@@ -110,10 +123,24 @@ class TransferReport:
                 if count == 1
                 else self.action.past_participle_plural
             )
-            suffix = ""
+            details: list[str] = []
             if self.renamed_count > 0:
                 ren_word = "renombrado" if self.renamed_count == 1 else "renombrados"
-                suffix = f" ({self.renamed_count} {ren_word} por colisión)"
+                details.append(f"{self.renamed_count} {ren_word} por colisión")
+            if self.target_renamed_count > 0:
+                tr_word = (
+                    "destino renombrado"
+                    if self.target_renamed_count == 1
+                    else "destinos renombrados"
+                )
+                details.append(f"{self.target_renamed_count} {tr_word}")
+            if self.overwritten_count > 0:
+                ov_word = "sobrescrito" if self.overwritten_count == 1 else "sobrescritos"
+                details.append(f"{self.overwritten_count} {ov_word}")
+            if self.skipped:
+                sk_word = "omitido" if len(self.skipped) == 1 else "omitidos"
+                details.append(f"{len(self.skipped)} {sk_word}")
+            suffix = f" ({', '.join(details)})" if details else ""
             return (
                 "QuickShortcut",
                 f"{count} {noun} {verb} a {dest_str}{suffix}",
@@ -136,6 +163,13 @@ class TransferReport:
             return ("Error en QuickShortcut", self.errors[0])
 
         if self.skipped:
+            if self.action is ActionType.COPY:
+                count = len(self.skipped)
+                noun = "elemento omitido" if count == 1 else "elementos omitidos"
+                return (
+                    "QuickShortcut",
+                    f"{count} {noun} (ya existen en la carpeta destino).",
+                )
             return (
                 "QuickShortcut",
                 "Los elementos seleccionados ya se encuentran en la carpeta destino.",
