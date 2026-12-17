@@ -26,7 +26,8 @@ def get_app_data_dir() -> Path:
     appdata = os.environ.get("APPDATA")
     base_dir = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
     app_dir = base_dir / APP_DIR_NAME
-    app_dir.mkdir(parents=True, exist_ok=True)
+    if not app_dir.is_dir():
+        app_dir.mkdir(parents=True, exist_ok=True)
     return app_dir
 
 

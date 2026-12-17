@@ -9,7 +9,7 @@ if exist ".venv\Scripts\python.exe" (
 )
 
 echo ========================================================
-echo  QuickShortcut v1.0.0 (PySide6 Qt6) - Compilacion (.exe)
+echo  QuickShortcut v1.1.1 (PySide6 Qt6) - Compilacion (.exe)
 echo ========================================================
 echo Usando interprete: %PYTHON_EXE%
 echo.

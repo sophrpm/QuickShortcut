@@ -1,0 +1,51 @@
+"""Public API for the Copiar feature package."""
+
+from src.features.copiar.models import (
+    DestinationUnavailableError,
+    InsufficientSpaceError,
+    PlannedTransferItem,
+    SelfTransferError,
+    TransferCancelledError,
+    TransferItemResult,
+    TransferProgress,
+    TransferReport,
+)
+from src.features.copiar.planner import (
+    TransferPlan,
+    compute_path_size,
+    fast_scan_tree,
+    is_same_device,
+    plan_transfer_batch,
+    reserve_unique_target,
+    resolve_collision,
+    validate_destination,
+)
+from src.features.copiar.service import (
+    MAX_PARALLEL_WORKERS,
+    CopyService,
+    execute_copy,
+    execute_transfer,
+)
+
+__all__ = [
+    "MAX_PARALLEL_WORKERS",
+    "CopyService",
+    "DestinationUnavailableError",
+    "InsufficientSpaceError",
+    "PlannedTransferItem",
+    "SelfTransferError",
+    "TransferCancelledError",
+    "TransferItemResult",
+    "TransferPlan",
+    "TransferProgress",
+    "TransferReport",
+    "compute_path_size",
+    "execute_copy",
+    "execute_transfer",
+    "fast_scan_tree",
+    "is_same_device",
+    "plan_transfer_batch",
+    "reserve_unique_target",
+    "resolve_collision",
+    "validate_destination",
+]

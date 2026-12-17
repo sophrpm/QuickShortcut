@@ -5,8 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+import os
 from typing import Any
 from uuid import uuid4
+
+_DEFAULT_SYNC_PARALLEL_OPS = min(8, max(2, os.cpu_count() or 4))
 
 
 class ThemeMode(str, Enum):
@@ -51,6 +54,7 @@ class ActionType(str, Enum):
     MOVE = "move"
     COPY = "copy"
     CREATE_FOLDER = "create_folder"
+    SYNC_FOLDERS = "sync_folders"
     RUN_PROGRAM = "run_program"
     CLOSE_WINDOW = "close_window"
     SYSTEM_RESTART = "system_restart"
@@ -61,7 +65,12 @@ class ActionType(str, Enum):
     @property
     def category(self) -> ActionCategory:
         """Return the high-level category for this action."""
-        if self in (ActionType.MOVE, ActionType.COPY, ActionType.CREATE_FOLDER):
+        if self in (
+            ActionType.MOVE,
+            ActionType.COPY,
+            ActionType.CREATE_FOLDER,
+            ActionType.SYNC_FOLDERS,
+        ):
             return ActionCategory.FILES
         if self is ActionType.RUN_PROGRAM:
             return ActionCategory.PROGRAM
@@ -112,6 +121,7 @@ class ActionType(str, Enum):
             ActionType.MOVE: "Mover",
             ActionType.COPY: "Copiar",
             ActionType.CREATE_FOLDER: "Crear carpeta",
+            ActionType.SYNC_FOLDERS: "Syncer",
             ActionType.RUN_PROGRAM: "Ejecutar app",
             ActionType.CLOSE_WINDOW: "Cerrar ventana",
             ActionType.SYSTEM_RESTART: "Reiniciar PC",
@@ -128,6 +138,7 @@ class ActionType(str, Enum):
             ActionType.MOVE: "⇄  Mover archivos seleccionados",
             ActionType.COPY: "❐  Copiar archivos seleccionados",
             ActionType.CREATE_FOLDER: "📁  Crear carpeta nueva",
+            ActionType.SYNC_FOLDERS: "🔄  Sincronizar carpetas (abrir Syncer)",
             ActionType.RUN_PROGRAM: "▶  Ejecutar programa, script o acceso directo",
             ActionType.CLOSE_WINDOW: "✕  Cerrar la ventana activa actual",
             ActionType.SYSTEM_RESTART: "↻  Reiniciar equipo (Windows)",
@@ -144,6 +155,7 @@ class ActionType(str, Enum):
             ActionType.MOVE: "Traslada los elementos seleccionados en el explorador activo (Windows Explorer, Everything, Files, etc.) a la carpeta destino.",
             ActionType.COPY: "Crea una copia de los elementos seleccionados en el explorador activo (Windows Explorer, Everything, Files, etc.) sin borrar los originales.",
             ActionType.CREATE_FOLDER: "Crea un directorio nuevo en la carpeta base configurada o abriendo el Explorador de Windows para elegir la ubicación.",
+            ActionType.SYNC_FOLDERS: "Abre Syncer para comparar, filtrar y sincronizar (copiar, espejo, bidireccional, personalizado o mover) carpetas incluso entre discos.",
             ActionType.RUN_PROGRAM: "Abre un programa, ejecutable (.exe) o script desde cualquier ventana.",
             ActionType.CLOSE_WINDOW: "Envía una orden segura de cierre (WM_CLOSE) a la ventana activa actual.",
             ActionType.SYSTEM_RESTART: "Reinicia Windows inmediatamente. Guarda tu trabajo antes de ejecutar.",
@@ -182,6 +194,10 @@ class AppSettings:
     confirm_power_actions: bool = True
     universal_explorer_support: bool = True
     always_run_as_admin: bool = False
+    sync_send_to_recycle_bin: bool = True
+    sync_verify_checksum: bool = False
+    sync_parallel_ops: int = _DEFAULT_SYNC_PARALLEL_OPS
+    sync_default_exclusions: str = "*.tmp; *.bak; Thumbs.db; desktop.ini; .git; __pycache__"
     terms_accepted: bool = False
     terms_accepted_at: str = ""
 
@@ -194,6 +210,10 @@ class AppSettings:
             "confirm_power_actions": self.confirm_power_actions,
             "universal_explorer_support": self.universal_explorer_support,
             "always_run_as_admin": self.always_run_as_admin,
+            "sync_send_to_recycle_bin": self.sync_send_to_recycle_bin,
+            "sync_verify_checksum": self.sync_verify_checksum,
+            "sync_parallel_ops": self.sync_parallel_ops,
+            "sync_default_exclusions": self.sync_default_exclusions,
             "terms_accepted": self.terms_accepted,
             "terms_accepted_at": self.terms_accepted_at,
         }
@@ -210,6 +230,12 @@ class AppSettings:
         except ValueError:
             theme = ThemeMode.SYSTEM
 
+        default_excl = "*.tmp; *.bak; Thumbs.db; desktop.ini; .git; __pycache__"
+        try:
+            raw_parallel = int(data.get("sync_parallel_ops", _DEFAULT_SYNC_PARALLEL_OPS))
+        except (TypeError, ValueError):
+            raw_parallel = _DEFAULT_SYNC_PARALLEL_OPS
+        parallel_ops = max(1, min(16, raw_parallel))
         return cls(
             theme=theme,
             run_on_startup=bool(data.get("run_on_startup", False)),
@@ -217,6 +243,12 @@ class AppSettings:
             confirm_power_actions=bool(data.get("confirm_power_actions", True)),
             universal_explorer_support=bool(data.get("universal_explorer_support", True)),
             always_run_as_admin=bool(data.get("always_run_as_admin", False)),
+            sync_send_to_recycle_bin=bool(data.get("sync_send_to_recycle_bin", True)),
+            sync_verify_checksum=bool(data.get("sync_verify_checksum", False)),
+            sync_parallel_ops=parallel_ops,
+            sync_default_exclusions=str(
+                data.get("sync_default_exclusions", default_excl)
+            ).strip(),
             terms_accepted=bool(data.get("terms_accepted", False)),
             terms_accepted_at=str(data.get("terms_accepted_at", "")).strip(),
         )
@@ -255,6 +287,8 @@ class Shortcut:
 
     def summary_target(self) -> str:
         """Return a readable target description for the main shortcut list."""
+        if self.action is ActionType.SYNC_FOLDERS:
+            return "Abrir Syncer (sincronización personalizada entre carpetas y discos)"
         if self.action is ActionType.CREATE_FOLDER:
             if self.ask_destination:
                 if self.destination.strip():

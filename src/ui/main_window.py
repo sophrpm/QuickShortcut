@@ -39,24 +39,33 @@ from src.config.models import (
     Shortcut,
     ThemeMode,
 )
-from src.core.hotkey_manager import format_hotkey_display
+from src.shared.hotkeys import format_hotkey_display
+from src.features.syncer.ui import SyncerWindow
 from src.ui import resolve_asset_path
-from src.ui.progress_dialog import TransferProgressDialog
-from src.ui.settings_dialog import LegalView, SettingsView
-from src.ui.shortcut_dialog import ShortcutDialog
-from src.ui.widgets import (
+from src.ui.components import (
     ActionConfirmationDialog,
     AnimatedStackedWidget,
     AnimatedToggleSwitch,
     BrandOrbWidget,
     CreateFolderDialog,
-    ElidedPathLabel,
     SidebarNavButton,
     apply_subtle_shadow,
+)
+from src.ui.theme import (
     apply_windows_titlebar_theme,
     build_stylesheet,
     create_vector_icon,
     resolve_palette,
+)
+from src.ui.views import (
+    LegalView,
+    SettingsView,
+    ShortcutDialog,
+    TransferProgressDialog,
+    build_empty_card,
+    build_shortcut_card,
+    populate_history_cards,
+    target_exists_safely,
 )
 from src.utils.logger import get_logger
 
@@ -64,18 +73,6 @@ logger = get_logger("ui.main_window")
 
 SIDEBAR_EXPANDED_W = 228
 SIDEBAR_COLLAPSED_W = 72
-
-_ACTION_VISUALS: dict[ActionType, tuple[str, str]] = {
-    ActionType.MOVE: ("⇄  Mover", "move_bg"),
-    ActionType.COPY: ("❐  Copiar", "copy_bg"),
-    ActionType.CREATE_FOLDER: ("📁  Crear dir", "folder_bg"),
-    ActionType.RUN_PROGRAM: ("▶  Programa", "program_bg"),
-    ActionType.CLOSE_WINDOW: ("✕  Cerrar", "window_bg"),
-    ActionType.SYSTEM_RESTART: ("↻  Reiniciar", "power_bg"),
-    ActionType.SYSTEM_SHUTDOWN: ("⏻  Apagar", "power_bg"),
-    ActionType.SYSTEM_SLEEP: ("☾  Suspender", "lock_bg"),
-    ActionType.SYSTEM_LOCK: ("🔒  Bloquear", "lock_bg"),
-}
 
 _VIEW_TITLES: dict[str, str] = {
     "all": "Dashboard",
@@ -112,6 +109,7 @@ class MainWindow(QMainWindow):
         on_restart_as_admin: Callable[[], None] | None = None,
         is_admin_provider: Callable[[], bool] | None = None,
         on_toggle_always_admin: Callable[[bool], None] | None = None,
+        on_open_syncer: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
         self._on_add_or_update = on_add_or_update
@@ -136,6 +134,8 @@ class MainWindow(QMainWindow):
         self._on_restart_as_admin = on_restart_as_admin
         self._is_admin_provider = is_admin_provider
         self._on_toggle_always_admin = on_toggle_always_admin
+        self._on_open_syncer = on_open_syncer
+        self._syncer_window: SyncerWindow | None = None
 
         self._shortcuts: list[Shortcut] = []
         self._conflicts: dict[str, str] = {}
@@ -197,7 +197,7 @@ class MainWindow(QMainWindow):
         bt_col.setSpacing(0)
         self._brand_title = QLabel("QS")
         self._brand_title.setStyleSheet("font-size: 14pt; font-weight: 800;")
-        self._brand_sub = QLabel("QuickShortcut v1.0.0")
+        self._brand_sub = QLabel("QuickShortcut v1.1.0")
         self._brand_sub.setStyleSheet(f"font-size: 8pt; color: {self._palette['muted']};")
         bt_col.addWidget(self._brand_title)
         bt_col.addWidget(self._brand_sub)
@@ -583,6 +583,8 @@ class MainWindow(QMainWindow):
 
         self._settings_view.apply_palette(p)
         self._legal_view.apply_palette(p)
+        if self._syncer_window is not None:
+            self._syncer_window.apply_theme(p, is_dark)
         self._update_status_footer()
         self._render_shortcut_cards()
         self._render_history_cards()
@@ -756,6 +758,7 @@ class MainWindow(QMainWindow):
             (ActionType.MOVE.value, "⇄ {n} de Mover", sum(1 for s in base_items if s.action is ActionType.MOVE)),
             (ActionType.COPY.value, "❐ {n} de Copiar", sum(1 for s in base_items if s.action is ActionType.COPY)),
             (ActionType.CREATE_FOLDER.value, "📁 {n} de Crear dir", sum(1 for s in base_items if s.action is ActionType.CREATE_FOLDER)),
+            (ActionType.SYNC_FOLDERS.value, "🔄 {n} de Syncer", sum(1 for s in base_items if s.action is ActionType.SYNC_FOLDERS)),
             (ActionType.RUN_PROGRAM.value, "▶ {n} de Programa", sum(1 for s in base_items if s.action is ActionType.RUN_PROGRAM)),
             ("system_group", "⚡ {n} de Sistema", sum(1 for s in base_items if s.action.category is ActionCategory.SYSTEM)),
         ]
@@ -804,319 +807,37 @@ class MainWindow(QMainWindow):
         self._cards_layout.addStretch(1)
 
     def _build_shortcut_card(self, shortcut: Shortcut) -> QFrame:
-        """Build a strictly grid-aligned, hover-reactive PySide6 shortcut card."""
-        p = self._palette
-        is_dark = self._effective_theme == "dark"
-        is_enabled = shortcut.enabled
-        conflict_msg = self._conflicts.get(shortcut.id)
-
-        card = QFrame()
-        card.setObjectName("ShortcutCard")
-        card.setProperty("inactive", "true" if not is_enabled else "false")
-        card.setProperty("conflict", "true" if conflict_msg else "false")
-        apply_subtle_shadow(card, p, is_dark)
-
-        grid = QGridLayout(card)
-        grid.setContentsMargins(14, 10, 14, 10)
-        grid.setHorizontalSpacing(10)
-        grid.setColumnMinimumWidth(0, 96)
-        grid.setColumnMinimumWidth(1, 184)
-        grid.setColumnMinimumWidth(2, 108)
-        grid.setColumnStretch(3, 1)
-
-        # Col 0: Active Switch + State Label
-        col0 = QHBoxLayout()
-        col0.setSpacing(7)
-        active_sw = AnimatedToggleSwitch(
-            checked=is_enabled,
-            on_color=p["switch_on"],
-            off_color=p["switch_off"],
-            thumb_color=p["switch_thumb"],
-            width=38,
-            height=20,
-            tooltip="Activar o pausar este atajo sin eliminarlo",
+        """Delegate shortcut card rendering to ``ui.views.shortcut_card``."""
+        return build_shortcut_card(
+            self,
+            shortcut,
+            palette=self._palette,
+            is_dark=self._effective_theme == "dark",
+            conflict_msg=self._conflicts.get(shortcut.id),
+            on_toggle_enabled=self._on_toggle_shortcut_enabled,
+            on_toggle_action=self._on_toggle_action,
+            on_toggle_confirm=self._on_toggle_shortcut_confirm,
+            on_open_folder=self._on_open_folder,
+            on_open_syncer=self._on_open_syncer,
+            on_test_program=self._on_test_program,
+            on_edit=self._open_edit_dialog,
+            on_delete=self._confirm_delete,
         )
-        active_sw.toggled_value.connect(
-            lambda val, sid=shortcut.id: self._on_toggle_shortcut_enabled(sid, val)
-        )
-        col0.addWidget(active_sw)
-
-        state_lbl = QLabel("Activo" if is_enabled else "Inactivo")
-        state_lbl.setStyleSheet(
-            f"font-size: 8.5pt; font-weight: {'600' if is_enabled else '400'};"
-            f"color: {p['fg'] if is_enabled else p['dim_fg']};"
-        )
-        col0.addWidget(state_lbl)
-        col0.addStretch()
-        grid.addLayout(col0, 0, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        # Col 1: Uniform-Width Centered Hotkey Badge
-        display_hotkey = format_hotkey_display(shortcut.hotkey)
-        if conflict_msg:
-            display_hotkey = f"⚠ {display_hotkey}"
-        hotkey_btn = QPushButton(display_hotkey)
-        hotkey_btn.setFixedHeight(32)
-        hotkey_btn.setMinimumWidth(180)
-        hk_bg = p["accent_soft"] if conflict_msg else (p["badge_bg"] if is_enabled else p["inactive_badge_bg"])
-        hk_fg = p["accent"] if conflict_msg else (p["badge_fg"] if is_enabled else p["inactive_badge_fg"])
-        hk_border = p["accent"] if conflict_msg else p["badge_border"]
-        hotkey_btn.setStyleSheet(
-            f"background-color: {hk_bg}; color: {hk_fg}; border: 1px solid {hk_border};"
-            "border-radius: 9px; font-family: 'Consolas', monospace; font-size: 9pt;"
-            "font-weight: 700; padding: 0px 10px;"
-        )
-        if conflict_msg:
-            hotkey_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            hotkey_btn.setToolTip(conflict_msg)
-            hotkey_btn.clicked.connect(
-                lambda _c=False, msg=conflict_msg: QMessageBox.warning(
-                    self, "Conflicto de atajo global", msg
-                )
-            )
-        else:
-            hotkey_btn.setToolTip("Combinación global registrada")
-        grid.addWidget(hotkey_btn, 0, 1, Qt.AlignmentFlag.AlignVCenter)
-
-        # Col 2: Uniform-Width Action Mode Pill / Direct Mover↔Copiar Toggle
-        label_text, bg_key = _ACTION_VISUALS[shortcut.action]
-        pill_bg = p[bg_key] if is_enabled else p["inactive_badge_bg"]
-        pill_fg = "#FFFFFF" if is_enabled else p["inactive_badge_fg"]
-        if shortcut.action.is_file_action:
-            hover_key = "move_hover" if shortcut.action is ActionType.MOVE else "copy_hover"
-            pill_hover = p[hover_key] if is_enabled else p["hover"]
-            mode_widget = QPushButton(label_text)
-            mode_widget.setFixedSize(106, 32)
-            mode_widget.setCursor(Qt.CursorShape.PointingHandCursor)
-            mode_widget.setToolTip("Haz clic para alternar entre Mover y Copiar")
-            mode_widget.setStyleSheet(
-                f"QPushButton {{ background-color: {pill_bg}; color: {pill_fg}; border: none;"
-                "border-radius: 9px; font-size: 8.5pt; font-weight: 600; }}"
-                f"QPushButton:hover {{ background-color: {pill_hover}; }}"
-            )
-            mode_widget.clicked.connect(
-                lambda _c=False, sid=shortcut.id: self._on_toggle_action(sid)
-            )
-        else:
-            mode_widget = QLabel(label_text)
-            mode_widget.setFixedSize(106, 32)
-            mode_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            mode_widget.setToolTip(shortcut.action.description)
-            mode_widget.setStyleSheet(
-                f"background-color: {pill_bg}; color: {pill_fg}; border: none;"
-                "border-radius: 9px; font-size: 8.5pt; font-weight: 600;"
-            )
-        grid.addWidget(mode_widget, 0, 2, Qt.AlignmentFlag.AlignVCenter)
-
-        # Col 3: Flexible Recessed Path Box with ElidedPathLabel + Auto Full Tooltip
-        path_box = QFrame()
-        path_box.setObjectName("PathBox")
-        path_box.setFixedHeight(34)
-        pb_row = QHBoxLayout(path_box)
-        pb_row.setContentsMargins(10, 0, 10, 0)
-        pb_row.setSpacing(7)
-
-        icon_kind = (
-            "folder"
-            if shortcut.action.supports_folder_target
-            else ("program" if shortcut.action is ActionType.RUN_PROGRAM else "system")
-        )
-        lead_icon = QLabel()
-        lead_icon.setFixedSize(15, 15)
-        lead_icon.setPixmap(
-            create_vector_icon(icon_kind, p["muted"] if is_enabled else p["dim_fg"], 15).pixmap(15, 15)
-        )
-        pb_row.addWidget(lead_icon)
-
-        full_text = shortcut.summary_target()
-        text_color = p["fg"] if is_enabled else p["dim_fg"]
-        if (
-            shortcut.action.requires_target
-            and not shortcut.ask_destination
-            and not self._target_exists_safely(shortcut)
-        ):
-            full_text = f"⚠ {full_text} (no disponible)"
-            text_color = p["accent"] if is_enabled else p["dim_fg"]
-        elif shortcut.ask_destination:
-            text_color = p["accent"] if is_enabled else p["dim_fg"]
-
-        elided_lbl = ElidedPathLabel(full_text)
-        elided_lbl.setStyleSheet(f"font-size: 9pt; color: {text_color};")
-        pb_row.addWidget(elided_lbl, 1)
-        grid.addWidget(path_box, 0, 3, Qt.AlignmentFlag.AlignVCenter)
-
-        # Col 4: Right-Aligned Confirm Switch + Uniform Semantic Action Buttons
-        col4 = QHBoxLayout()
-        col4.setSpacing(6)
-
-        confirm_lbl = QLabel("Confirmar")
-        confirm_lbl.setStyleSheet(
-            f"font-size: 8.5pt; color: {p['muted'] if is_enabled else p['dim_fg']};"
-        )
-        col4.addWidget(confirm_lbl)
-
-        confirm_sw = AnimatedToggleSwitch(
-            checked=shortcut.require_confirmation,
-            on_color=p["switch_on"],
-            off_color=p["switch_off"],
-            thumb_color=p["switch_thumb"],
-            width=38,
-            height=20,
-            tooltip="Mostrar ventana de confirmación antes de ejecutar este atajo",
-        )
-        confirm_sw.toggled_value.connect(
-            lambda val, sid=shortcut.id: self._on_toggle_shortcut_confirm(sid, val)
-        )
-        col4.addWidget(confirm_sw)
-        col4.addSpacing(8)
-
-        if shortcut.action.supports_folder_target and shortcut.destination.strip():
-            open_btn = QPushButton("Abrir")
-            open_btn.setObjectName("RowOpenBtn")
-            open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            open_btn.setIcon(create_vector_icon("folder", p["open_fg"], 14))
-            open_btn.setIconSize(QSize(14, 14))
-            open_btn.setToolTip("Abrir carpeta destino en el Explorador de Windows")
-            open_btn.clicked.connect(
-                lambda _c=False, path=shortcut.destination: self._on_open_folder(path)
-            )
-            col4.addWidget(open_btn)
-        elif shortcut.action is ActionType.RUN_PROGRAM:
-            run_btn = QPushButton("Ejecutar")
-            run_btn.setObjectName("RowOpenBtn")
-            run_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            run_btn.setIcon(create_vector_icon("program", p["open_fg"], 13))
-            run_btn.setIconSize(QSize(13, 13))
-            run_btn.setToolTip("Probar ejecución del programa")
-            run_btn.clicked.connect(
-                lambda _c=False, sc=shortcut: self._on_test_program(sc)
-            )
-            col4.addWidget(run_btn)
-
-        edit_btn = QPushButton("Editar")
-        edit_btn.setObjectName("RowEditBtn")
-        edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        edit_btn.setIcon(create_vector_icon("edit", p["edit_fg"], 14))
-        edit_btn.setIconSize(QSize(14, 14))
-        edit_btn.setToolTip("Editar este atajo")
-        edit_btn.clicked.connect(lambda _c=False, sc=shortcut: self._open_edit_dialog(sc))
-        col4.addWidget(edit_btn)
-
-        del_btn = QPushButton("Eliminar")
-        del_btn.setObjectName("RowDeleteBtn")
-        del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        del_btn.setIcon(create_vector_icon("trash", p["delete_fg"], 14))
-        del_btn.setIconSize(QSize(14, 14))
-        del_btn.setToolTip("Eliminar este atajo")
-        del_btn.clicked.connect(lambda _c=False, sc=shortcut: self._confirm_delete(sc))
-        col4.addWidget(del_btn)
-
-        grid.addLayout(col4, 0, 4, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return card
 
     def _build_empty_card(self) -> QFrame:
-        p = self._palette
-        card = QFrame()
-        card.setObjectName("SurfaceCard")
-        box = QVBoxLayout(card)
-        box.setContentsMargins(28, 48, 28, 48)
-        box.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        box.setSpacing(8)
-
         has_filter = bool(self._search_input.text().strip()) or self._quick_filter is not None
-        title = QLabel(
-            "No se encontraron coincidencias"
-            if has_filter
-            else "Aún no tienes atajos en esta vista"
+        return build_empty_card(
+            palette=self._palette,
+            has_filter=has_filter,
+            on_reset_filters=self._reset_filters,
+            on_create_shortcut=self._open_create_dialog,
         )
-        title.setStyleSheet("font-size: 13pt; font-weight: 700;")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        sub = QLabel(
-            "Prueba con otro término de búsqueda o desactiva el filtro activo."
-            if has_filter
-            else "Crea un nuevo atajo para mover/copiar archivos, abrir programas o controlar Windows."
-        )
-        sub.setStyleSheet(f"color: {p['muted']}; font-size: 9.5pt;")
-        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        box.addWidget(title)
-        box.addWidget(sub)
-        box.addSpacing(8)
-
-        if has_filter:
-            btn = QPushButton("Mostrar todos")
-            btn.setObjectName("SecondaryBtn")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(self._reset_filters)
-        else:
-            btn = QPushButton("Nuevo atajo")
-            btn.setObjectName("PrimaryBtn")
-            btn.setIcon(create_vector_icon("plus", "#FFFFFF", 14))
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(self._open_create_dialog)
-        box.addWidget(btn, 0, Qt.AlignmentFlag.AlignCenter)
-        return card
 
     def _render_history_cards(self) -> None:
         self._clear_layout(self._history_layout)
-        p = self._palette
         self._undo_hist_btn.setVisible(self._can_undo_move)
         self._clear_hist_btn.setVisible(bool(self._history))
-
-        if not self._history:
-            empty = QFrame()
-            empty.setObjectName("SurfaceCard")
-            el = QVBoxLayout(empty)
-            el.setContentsMargins(28, 48, 28, 48)
-            el.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            t = QLabel("Sin actividad reciente")
-            t.setStyleSheet("font-size: 13pt; font-weight: 700;")
-            t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            s = QLabel("Aquí aparecerán los atajos que ejecutes durante esta sesión.")
-            s.setStyleSheet(f"color: {p['muted']}; font-size: 9.5pt;")
-            s.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            el.addWidget(t)
-            el.addWidget(s)
-            self._history_layout.addWidget(empty)
-            self._history_layout.addStretch(1)
-            return
-
-        for entry in self._history:
-            card = QFrame()
-            card.setObjectName("ShortcutCard")
-            row = QHBoxLayout(card)
-            row.setContentsMargins(14, 10, 14, 10)
-            row.setSpacing(10)
-
-            badge = QLabel("✓" if entry.success else "!")
-            badge.setFixedSize(26, 26)
-            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            badge.setStyleSheet(
-                f"background-color: {p['accent_soft'] if entry.success else p['surface_alt']};"
-                f"color: {p['accent'] if entry.success else p['muted']};"
-                "border-radius: 13px; font-weight: 700;"
-            )
-            row.addWidget(badge)
-
-            ts = QLabel(entry.timestamp)
-            ts.setStyleSheet(f"font-family: 'Consolas', monospace; font-size: 9pt; color: {p['muted']};")
-            row.addWidget(ts)
-
-            hk = QLabel(format_hotkey_display(entry.hotkey))
-            hk.setStyleSheet(
-                f"background-color: {p['badge_bg']}; color: {p['badge_fg']};"
-                f"border: 1px solid {p['badge_border']}; border-radius: 8px;"
-                "padding: 3px 10px; font-family: 'Consolas', monospace; font-weight: 700; font-size: 8.5pt;"
-            )
-            row.addWidget(hk)
-
-            msg = QLabel(f"{entry.action_label}: {entry.summary}")
-            msg.setWordWrap(True)
-            msg.setStyleSheet("font-size: 9.5pt;")
-            row.addWidget(msg, 1)
-
-            self._history_layout.addWidget(card)
-        self._history_layout.addStretch(1)
+        populate_history_cards(self._history_layout, self._history, self._palette)
 
     def _update_sidebar_state(self) -> None:
         counts = {
@@ -1207,6 +928,8 @@ class MainWindow(QMainWindow):
             next_effective, _ = resolve_palette(settings.theme)
             theme_changed = next_effective != prev_effective
             self._legal_view.load_terms_state(settings)
+            if self._syncer_window is not None:
+                self._syncer_window.update_preferences(settings)
 
         if theme_changed:
             self._apply_theme()
@@ -1235,6 +958,33 @@ class MainWindow(QMainWindow):
         self.show_window()
         self._legal_view.switch_tab(tab)
         self._navigate("legal")
+
+    def open_syncer(
+        self,
+        on_sync_completed: Callable[[str, bool], None] | None = None,
+    ) -> SyncerWindow:
+        """Open or bring to front the Syncer dual-pane synchronization window."""
+        if self._syncer_window is None:
+            self._syncer_window = SyncerWindow(
+                palette=self._palette,
+                is_dark=self._effective_theme == "dark",
+                settings=self._settings,
+                on_sync_completed=on_sync_completed,
+                parent=None,
+            )
+        else:
+            self._syncer_window.update_preferences(self._settings)
+            self._syncer_window.apply_theme(self._palette, self._effective_theme == "dark")
+        self._syncer_window.showNormal()
+        self._syncer_window.raise_()
+        self._syncer_window.activateWindow()
+        return self._syncer_window
+
+    def close_syncer(self) -> None:
+        """Close the Syncer window cleanly on full application shutdown."""
+        if self._syncer_window is not None:
+            self._syncer_window.close()
+            self._syncer_window = None
 
     def show_warning(self, title: str, message: str) -> None:
         QMessageBox.warning(self, title, message)

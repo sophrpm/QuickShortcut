@@ -4,7 +4,7 @@ from __future__ import annotations
 
 TERMS_AND_CONDITIONS_TEXT = """\
 TÉRMINOS DE USO Y LICENCIA MIT
-QuickShortcut v1.0.0 para Windows
+QuickShortcut v1.1.0 para Windows
 Copyright (c) 2026 QuickShortcut
 
 1. LICENCIA DE SOFTWARE LIBRE (MIT)

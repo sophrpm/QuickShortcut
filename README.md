@@ -1,28 +1,107 @@
-# QuickShortcut (v1.0.0)
+# QuickShortcut `v1.1.1`
 
-Aplicación de escritorio ligera y moderna para Windows que permite automatizar tareas cotidianas mediante **atajos de teclado globales**:
+Aplicación de escritorio **modular, ligera y ultrarrápida para Windows** construida con **PySide6 (Qt 6)** y APIs nativas **Win32** que automatiza flujos diarios mediante **atajos de teclado globales**: mover/copiar a **200–300+ MB/s**, crear carpetas, sincronizar discos con **Syncer**, lanzar programas y controlar ventanas y energía del sistema.
 
-* **Cualquier explorador de archivos (Windows Explorer, Everything, Files, Total Commander, Directory Opus, etc.):** Mover o copiar archivos y carpetas seleccionados en el Explorador de Windows/Escritorio vía COM `Shell.Application` (sin portapapeles), en **Everything** mediante lectura directa de `SysListView32` (sin portapapeles) y en cualquier otro explorador de archivos de terceros mediante captura `CF_HDROP` restaurando automáticamente el portapapeles, con soporte para **Deshacer último movimiento**.
-* **Exploradores ejecutados como Administrador (p. ej. Everything con `run_as_admin=1`):** Windows (UIPI) impide que una app normal lea la selección o envíe `Ctrl+C` a una ventana elevada. QuickShortcut lo detecta y ofrece reiniciarse como Administrador; el interruptor *Siempre Admin* (panel izquierdo) lo recuerda y, con el inicio automático activo, registra una tarea programada para arrancar elevado sin aviso de UAC.
-* **Crear carpetas con un atajo:** Crea directorios (incluyendo subcarpetas anidadas) eligiendo ubicación en el Explorador de Windows o en una ruta fija, con ruta inicial opcional en las preferencias del atajo.
-* **Lanzador de programas:** Abrir ejecutables (`.exe`), accesos directos (`.lnk`) o scripts con argumentos opcionales y botón de prueba rápida desde el panel.
-* **Control de ventanas y energía de Windows:** Cerrar la ventana activa (`WM_CLOSE`, protegiendo escritorio y barra de tareas), **Reiniciar**, **Apagar**, **Suspender** y **Bloquear sesión**.
-* **Interfaz moderna en PySide6 (Qt 6) con paleta 100% azul:** Navegación lateral animada (colapsable a barra compacta de íconos), branding limpio `QS`, transiciones fluidas, switches deslizantes con `QPropertyAnimation`, tarjetas alineadas en cuadrícula con elipsis y tooltip automático, buscador en vivo, filtros rápidos clicables, íconos vectoriales HiDPI (`QPainter`) y temas **Sistema / Claro / Oscuro** sincronizados con la barra de título de Windows.
-* **Productividad y seguridad:** Activar/desactivar atajos individuales sin eliminarlos, ventana de confirmación global y por atajo, historial de actividad reciente, abrir carpeta destino con un clic, exportar/importar perfiles `.json` e inicio automático con Windows (`Run on Startup`).
-* **Cumplimiento comercial:** Panel integrado con Términos y Condiciones (EULA), Permisos Legales / Licencias de Terceros y Advertencias de Seguridad.
+---
 
-Para el detalle completo de arquitectura, funciones, flujos y mantenimiento, consulta **[Quick.md](Quick.md)**.
+## Novedades en `v1.1.1`
+
+* **Arquitectura modular por carpetas de función (Vertical Slices):** Se refactorizaron todos los archivos monolíticos en paquetes independientes bajo `src/features/` (`mover`, `copiar`, `carpetas`, `programas`, `sistema`, `syncer` y `syncer/ui`), con infraestructura compartida en `src/shared/` (`io_engine`, `win32_explorer`, `hotkeys`), composición central en `src/app/` y diseño UI modular en `src/ui/{theme,components,views}`.
+* **Motor I/O nativo de alta velocidad (200–300+ MB/s hasta saturación NVMe/SSD):** Nuevo motor unificado en `src/shared/io_engine/` compartido por los atajos de **Mover / Copiar** y **Syncer**:
+  * **Pipeline de doble búfer sin caché (`FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN`)** para archivos `>= 4 MB`: dos búferes de **8 MB** alineados a página de 4 KB con `VirtualAlloc` (hilo lector + hilo escritor simultáneos), preasignación contigua NTFS (`SetFileInformationByHandle` con `FileAllocationInfo`), truncado exacto (`FileEndOfFileInfo`) y preservación exacta de fechas (`SetFileTime`).
+  * **Cero cuello de botella del GIL en progreso:** Reporta avance por bloques de 8 MB (~38 llamadas/s a 300 MB/s frente a ~5,000/s con callbacks de 64 KB) y usa `kernel32.CopyFileW` sin callbacks para archivos `< 4 MB`.
+  * **Planificador adaptativo por niveles (`transfer_scheduler.py`):** Separa lotes paralelos de archivos pequeños (bloques de 32 elementos por cursor) de flujos secuenciales controlados (`<= 2` flujos grandes simultáneos) para evitar contención/thrashing de disco.
+  * **Movimiento O(1) instantáneo** en el mismo volumen y respaldo automático a `CopyFileExW(COPY_FILE_NO_BUFFERING)` / streaming 8 MB en volúmenes virtuales o de red.
+* **Reglas de calidad y optimización de servicios:** Configuración completa de **Ruff**, **Mypy** y **Pytest** en [pyproject.toml](pyproject.toml), estilos unificados en [.editorconfig](.editorconfig) y guía normativa en [QUALITY_RULES.md](QUALITY_RULES.md).
+
+---
+
+## Funcionalidades principales
+
+* **Mover y Copiar desde cualquier explorador (Windows Explorer, Everything, Files, Total Commander, Directory Opus y 45+ gestores):**
+  * Explorador de Windows / Escritorio vía COM `Shell.Application` (sin usar portapapeles).
+  * **Everything** mediante lectura directa de `SysListView32` entre procesos (sin portapapeles).
+  * Cualquier explorador de terceros vía captura segura `CF_HDROP` restaurando el portapapeles original.
+  * Protección anti-sobrescritura (renombrado automático por colisión), verificación previa de espacio libre y **Deshacer último movimiento**.
+* **Soporte para exploradores elevados (Administrador / UIPI):** Detecta automáticamente discrepancias de elevación (p. ej. Everything con `run_as_admin=1`), ofrece reiniciar elevado y, con *Siempre Admin* + *Inicio automático*, crea una tarea programada de Windows sin aviso UAC.
+* **Crear carpetas con un atajo (`src/features/carpetas`):** Crea directorios simples o subcarpetas anidadas en ruta fija o seleccionando ubicación al momento, con validación estricta de nombres Windows.
+* **Syncer — Sincronización ultrarrápida de carpetas (`src/features/syncer`):**
+  * Escaneo nativo Win32 (`FindFirstFileExW` con `FindExInfoBasic` y `FIND_FIRST_EX_LARGE_FETCH`).
+  * Tabla virtualizada (`QTableView` + `QAbstractTableModel`) con caché LRU diferida de íconos para >100,000 archivos.
+  * Modos **Espejo**, **Actualizar/Copiar**, **Bidireccional** (con base de datos de estado para propagar borrados y detectar conflictos), **Personalizado** y **Mover**.
+  * Filtros estilo FreeFileSync (`\carpeta\`, `*:`, `|`, tamaño, antigüedad), macros y etiquetas de volumen (`%Date%`, `[Backup]\...`), versionado o Papelera de reciclaje y monitoreo en tiempo real (`ReadDirectoryChangesW`).
+* **Lanzador de programas (`src/features/programas`):** Ejecuta `.exe`, `.lnk`, `.url` o scripts con argumentos opcionales y prueba rápida desde la tarjeta.
+* **Control de ventanas y energía (`src/features/sistema`):** Cerrar ventana activa (`WM_CLOSE` protegiendo escritorio y barra de tareas), **Reiniciar**, **Apagar**, **Suspender** y **Bloquear sesión**.
+* **Interfaz moderna Qt 6 en paleta azul:** Barra lateral animada colapsable, switches deslizantes, buscador en vivo, filtros rápidos, íconos vectoriales HiDPI, temas **Sistema / Claro / Oscuro** sincronizados con la barra de título de Windows, perfiles `.json` exportables y panel legal integrado.
+
+---
+
+## Arquitectura del proyecto (`v1.1.1`)
+
+```text
+quick_move_app/
+├── pyproject.toml                  # Metadatos v1.1.1 + reglas Ruff, Mypy y Pytest
+├── QUALITY_RULES.md                # Estándares de arquitectura, calidad y rendimiento I/O
+├── .editorconfig                   # Convenciones de formato del editor
+├── README.md                       # Documentación principal (v1.1.1)
+├── Quick.md                        # Referencia técnica extendida
+├── src/
+│   ├── __init__.py                 # __version__ = "1.1.1"
+│   ├── main.py                     # Punto de entrada ligero (Qt + instancia única)
+│   ├── app/                        # Composición y orquestación de aplicación
+│   │   ├── application.py          # QuickMoveApplication
+│   │   ├── action_dispatcher.py    # Delegación de atajos hacia features/*
+│   │   ├── signal_bridge.py        # Puente thread-safe de señales Qt
+│   │   └── instance_guard.py       # Mutex de instancia única y AppUserModelID
+│   ├── config/                     # Modelos de dominio y almacenamiento JSON atómico
+│   │   ├── models.py
+│   │   └── storage.py
+│   ├── features/                   # Carpetas dedicadas por funcionalidad (Vertical Slices)
+│   │   ├── mover/                  # service.py (move + undo), worker.py (O(1) + cross-drive)
+│   │   ├── copiar/                 # models.py, planner.py, worker.py, service.py
+│   │   ├── carpetas/               # validator.py, service.py
+│   │   ├── programas/              # launcher.py
+│   │   ├── sistema/                # models.py, power.py, windows.py, startup.py, elevation.py, service.py
+│   │   └── syncer/                 # models.py, filters.py, state_db.py, storage.py, comparator.py,
+│   │       └── ui/                 # deletion.py, executor.py, watcher.py + GUI (window, table_model,
+│   │                               # widgets, options_dialog, manual_html)
+│   ├── shared/                     # Servicios transversales Win32 y motor I/O
+│   │   ├── io_engine/              # win32_api, unbuffered_copy (200-300+ MB/s), transfer_scheduler,
+│   │   │                           # fast_scanner, progress, formatting
+│   │   ├── win32_explorer/         # structs, win32_bindings, window_classifier, listview_reader,
+│   │   │                           # clipboard_capture, bridge
+│   │   ├── hotkeys/                # parser.py, manager.py
+│   │   └── results.py              # Contratos compartidos de resultados
+│   ├── ui/                         # Shell principal Qt 6 y sistema de diseño
+│   │   ├── main_window.py
+│   │   ├── tray_icon.py
+│   │   ├── theme/                  # palette.py, stylesheet.py, icons.py
+│   │   ├── components/             # controls.py, dialogs.py, hotkey_capture.py
+│   │   └── views/                  # shortcut_card, history_page, settings_view, legal_view,
+│   │                               # shortcut_dialog, progress_dialog
+│   ├── core/                       # Fachadas delgadas de compatibilidad retroactiva
+│   └── utils/                      # Logging rotativo (%APPDATA%)
+└── tests/
+    ├── test_file_ops.py
+    ├── test_explorer_bridge.py
+    ├── test_sync_engine.py
+    └── test_high_speed_io.py       # Pruebas del motor I/O sin búfer y paquetes modulares
+```
+
+Para detalles adicionales de flujos y mantenimiento, consulta **[QUALITY_RULES.md](QUALITY_RULES.md)** y **[Quick.md](Quick.md)**.
 
 ---
 
 ## 1. Requisitos e instalación (desarrollo)
 
-Requisitos: **Windows 10/11** y **Python 3.11+**.
+Requisitos: **Windows 10/11 (x64)** y **Python 3.11+**.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+# Opcional: herramientas de calidad (Ruff, Mypy, Pytest)
+pip install -e ".[dev]"
 ```
 
 ---
@@ -42,10 +121,19 @@ La configuración y los registros rotativos se guardan localmente en:
 
 ---
 
-## 3. Ejecutar pruebas unitarias
+## 3. Pruebas y verificación de calidad
 
 ```powershell
+# Compilación de sintaxis
+python -m compileall -q src tests
+
+# Suite completa de pruebas unitarias y motor I/O
 python -m unittest discover -s tests -v
+
+# Linting, formato y chequeo estático (con .[dev])
+ruff check src tests
+ruff format --check src tests
+mypy src
 ```
 
 ---
@@ -57,7 +145,7 @@ python -m unittest discover -s tests -v
 ```
 
 Genera:
-* `dist\QuickShortcut.exe` (con ícono y metadatos PE de `version_info.txt`)
+* `dist\QuickShortcut.exe` (con ícono y metadatos PE `v1.1.1` de [version_info.txt](version_info.txt))
 * `dist\SHA256SUMS.txt`
 
 ---
@@ -65,8 +153,8 @@ Genera:
 ## 5. Instalador para Windows (Inno Setup 6+)
 
 1. Revisa [LICENSE.txt](LICENSE.txt) (Licencia MIT), [version_info.txt](version_info.txt) e [installer/QuickShortcut.iss](installer/QuickShortcut.iss).
-2. Genera el instalador Windows (en español por defecto, instala en `Program Files\QuickShortcut` y borra todo rastro al desinstalar):
+2. Genera el instalador Windows (`QuickShortcut-Setup-1.1.1.exe`):
    ```powershell
    iscc installer\QuickShortcut.iss
    ```
-4. Sube una etiqueta `v2.0.0` para disparar la publicación automatizada en [.github/workflows/release.yml](.github/workflows/release.yml) o utiliza la plantilla de [WinGet](packaging/winget/QuickMoveShortcuts.manifest.yaml).
+3. Publica una etiqueta `v1.1.1` para disparar la compilación y liberación automatizada en [.github/workflows/release.yml](.github/workflows/release.yml) o utiliza la plantilla de [WinGet](packaging/winget/QuickMoveShortcuts.manifest.yaml).

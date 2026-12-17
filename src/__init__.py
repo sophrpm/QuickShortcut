@@ -1,3 +1,3 @@
-"""QuickShortcut desktop application package."""
+"""QuickShortcut — Modular Windows global shortcuts & high-speed file synchronization suite."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.1"
