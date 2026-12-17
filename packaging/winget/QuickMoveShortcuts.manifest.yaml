@@ -1,0 +1,37 @@
+# Plantilla de manifiesto para Windows Package Manager (WinGet)
+# Reemplaza Publisher, InstallerUrl y InstallerSha256 tras publicar en GitHub Releases u otro CDN.
+# Documentación oficial: https://learn.microsoft.com/windows/package-manager/package/manifest
+
+PackageIdentifier: QuickShortcut.QuickShortcut
+PackageVersion: 1.0.0
+PackageLocale: es-ES
+Publisher: QuickShortcut
+PublisherUrl: https://tudominio.com
+PublisherSupportUrl: https://tudominio.com/soporte
+PrivacyUrl: https://tudominio.com/privacidad
+PackageName: QuickShortcut
+PackageUrl: https://tudominio.com
+License: MIT
+LicenseUrl: https://tudominio.com/licencia
+Copyright: Copyright (c) 2026 QuickShortcut
+ShortDescription: Atajos globales ligeros para mover/copiar en el Explorador, ejecutar programas y controlar Windows.
+Description: >-
+  Aplicación de escritorio ligera para Windows que permite mover o copiar archivos y carpetas
+  seleccionados en el Explorador de Windows sin usar el portapapeles, lanzar programas, cerrar
+  ventanas activas y ejecutar comandos de energía (reiniciar, apagar, suspender y bloquear)
+  mediante atajos de teclado globales con ventana de confirmación opcional.
+Tags:
+  - productivity
+  - hotkeys
+  - shortcuts
+  - file-explorer
+  - automation
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    Scope: machine
+    InstallerUrl: https://github.com/TU-USUARIO/quickshortcut/releases/download/v1.0.0/QuickShortcut-Setup-1.0.0.exe
+    InstallerSha256: REEMPLAZAR_CON_SHA256_DE_DIST_SHA256SUMS_TXT
+    UpgradeBehavior: install
+ManifestType: singleton
+ManifestVersion: 1.6.0

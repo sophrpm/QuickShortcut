@@ -1,0 +1,6 @@
+# Dependencias de ejecución (Windows, Python 3.11+)
+PySide6==6.12.1
+pywin32==312
+
+# Empaquetado a ejecutable autónomo (.exe)
+pyinstaller==6.22.3

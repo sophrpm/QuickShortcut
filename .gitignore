@@ -1,0 +1,22 @@
+# Entornos virtuales y cachés de Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Artefactos de compilación y empaquetado
+build/
+dist/
+*.spec
+*.egg-info/
+
+# Configuración local y respaldos de usuario
+shortcuts_config.json
+*.bak
+*.log
+.DS_Store
+Thumbs.db

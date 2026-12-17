@@ -1,0 +1,90 @@
+name: Build and Release Windows Package
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Build standalone QuickShortcut.exe
+        shell: cmd
+        run: |
+          build_exe.bat
+
+      - name: Build Inno Setup installer (if Inno Setup is preinstalled)
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) {
+            & $iscc "installer\QuickShortcut.iss"
+          } else {
+            Write-Host "Inno Setup no encontrado en el runner; se omitira el instalador."
+          }
+
+      - name: Generate SHA-256 checksums
+        run: |
+          $files = @()
+          if (Test-Path "dist\QuickShortcut.exe") { $files += Get-Item "dist\QuickShortcut.exe" }
+          if (Test-Path "dist\installer") { $files += Get-ChildItem "dist\installer\*.exe" }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file.FullName).Hash
+            "$hash  $($file.Name)"
+          }
+          $lines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickShortcut-Windows
+          path: |
+            dist/QuickShortcut.exe
+            dist/installer/*.exe
+            dist/SHA256SUMS.txt
+            LICENSE.txt
+            THIRD_PARTY_LICENSES.md
+            PRIVACY_POLICY.md
+            DISCLAIMER.md
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/QuickShortcut.exe
+            dist/installer/*.exe
+            dist/SHA256SUMS.txt
+            LICENSE.txt
+            THIRD_PARTY_LICENSES.md
+            PRIVACY_POLICY.md
+            DISCLAIMER.md
+          generate_release_notes: true
