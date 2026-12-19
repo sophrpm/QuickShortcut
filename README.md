@@ -6,7 +6,7 @@ Aplicación de escritorio **modular, ligera y ultrarrápida para Windows** const
 
 ## Novedades en `v1.1.2`
 
-* **Resolución comparativa avanzada de conflictos al copiar (`src/features/copiar/conflicts.py` + `FileConflictDialog`):** Al copiar elementos que ya existen en destino, QuickShortcut abre una ventana comparativa en español con vista previa/ícono, fecha relativa (`Más reciente` / `Más antiguo`) y tamaño (`Mismo tamaño` / `Más pequeño` / `Más grande`), 5 acciones rápidas (**Sobrescribir**, **Sobrescribir todos**, **Omitir**, **Omitir todos**, **Conservar ambos**) y 6 reglas avanzadas en lote (**Sobrescribir todos los más antiguos**, **Reemplazar todos los más pequeños**, **Reemplazar si el tamaño es diferente**, **Renombrar todos los archivos copiados**, **Renombrar todos los archivos de destino** y **Renombrar todos los destinos más antiguos**).
+* **Resolución comparativa avanzada de conflictos al copiar y mover (`src/features/copiar/conflicts.py` + `FileConflictDialog`):** Al copiar o mover elementos que ya existen en destino, QuickShortcut abre una ventana comparativa en español con vista previa/ícono, fecha relativa (`Más reciente` / `Más antiguo`) y tamaño (`Mismo tamaño` / `Más pequeño` / `Más grande`), 5 acciones rápidas coherentes para archivos y carpetas (**Sobrescribir**, **Sobrescribir todos**, **Omitir**, **Omitir todos**, **Conservar ambos**) y 6 reglas avanzadas en lote (**Sobrescribir todos los más antiguos**, **Reemplazar todos los más pequeños**, **Reemplazar si el tamaño es diferente**, **Renombrar todos los archivos copiados / elementos movidos**, **Renombrar todos los archivos de destino** y **Renombrar todos los destinos más antiguos**). Al sobrescribir una carpeta existente se reemplaza por completo mediante respaldo atómico con rollback (sin dejar archivos antiguos residuales), y al mover con reglas condicionales los archivos omitidos permanecen intactos en origen como en Windows File Explorer.
 * **Documentación arquitectónica oficial ([ARCHITECTURE.md](ARCHITECTURE.md)):** Guía completa del árbol modular, reglas de dependencias DAG, flujo de hilos, motor I/O y checklist de verificación para desarrolladores y agentes IA.
 * **Versión unificada en toda la interfaz Qt:** Barra lateral, títulos de ventana (`MainWindow` y `SyncerWindow`), bandeja del sistema, textos legales y metadatos PE sincronizados dinámicamente desde `src.__version__`.
 * **Arquitectura modular por carpetas de función (Vertical Slices):** Paquetes independientes bajo `src/features/` (`mover`, `copiar`, `carpetas`, `programas`, `sistema`, `syncer` y `syncer/ui`), con infraestructura compartida en `src/shared/` (`io_engine`, `win32_explorer`, `hotkeys`), composición central en `src/app/` y diseño UI modular en `src/ui/{theme,components,views}`.
@@ -25,7 +25,7 @@ Aplicación de escritorio **modular, ligera y ultrarrápida para Windows** const
   * Explorador de Windows / Escritorio vía COM `Shell.Application` (sin usar portapapeles).
   * **Everything** mediante lectura directa de `SysListView32` entre procesos (sin portapapeles).
   * Cualquier explorador de terceros vía captura segura `CF_HDROP` restaurando el portapapeles original.
-  * **Resolución comparativa de conflictos al copiar (`FileConflictDialog`):** compara origen y destino con vista previa, fechas y tamaños, ofreciendo **Sobrescribir / Sobrescribir todos / Omitir / Omitir todos / Conservar ambos** y 6 reglas de lote (más antiguos, más pequeños, tamaño diferente, renombrar copiados, renombrar destino o renombrar destinos más antiguos), verificación previa de espacio libre y **Deshacer último movimiento**.
+  * **Resolución comparativa de conflictos al copiar y mover (`FileConflictDialog`):** compara origen y destino con vista previa, fechas y tamaños, ofreciendo **Sobrescribir / Sobrescribir todos / Omitir / Omitir todos / Conservar ambos** y 6 reglas de lote (más antiguos, más pequeños, tamaño diferente, renombrar entrantes, renombrar destino o renombrar destinos más antiguos), reemplazo completo de carpetas con rollback ante cancelación/error, preservación de archivos omitidos en origen al mover, verificación previa de espacio libre y **Deshacer último movimiento**.
 * **Soporte para exploradores elevados (Administrador / UIPI):** Detecta automáticamente discrepancias de elevación (p. ej. Everything con `run_as_admin=1`), ofrece reiniciar elevado y, con *Siempre Admin* + *Inicio automático*, crea una tarea programada de Windows sin aviso UAC.
 * **Crear carpetas con un atajo (`src/features/carpetas`):** Crea directorios simples o subcarpetas anidadas en ruta fija o seleccionando ubicación al momento, con validación estricta de nombres Windows.
 * **Syncer — Sincronización ultrarrápida de carpetas (`src/features/syncer`):**
@@ -61,8 +61,8 @@ quick_move_app/
 │   │   ├── models.py
 │   │   └── storage.py
 │   ├── features/                   # Carpetas dedicadas por funcionalidad (Vertical Slices)
-│   │   ├── mover/                  # service.py (move + undo), worker.py (O(1) + cross-drive)
-│   │   ├── copiar/                 # models.py, planner.py, worker.py, service.py
+│   │   ├── mover/                  # service.py (move + undo), worker.py (O(1) + replace + cross-drive)
+│   │   ├── copiar/                 # conflicts.py, models.py, planner.py, worker.py, service.py, ui/
 │   │   ├── carpetas/               # validator.py, service.py
 │   │   ├── programas/              # launcher.py
 │   │   ├── sistema/                # models.py, power.py, windows.py, startup.py, elevation.py, service.py

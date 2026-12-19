@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from src.config.models import ActionType
+from src.features.copiar.conflicts import ConflictAction, ConflictResolver
 from src.features.copiar.models import (
     TransferItemResult,
     TransferProgress,
@@ -70,6 +71,8 @@ def execute_move(
     progress_callback: Callable[[TransferProgress], None] | None = None,
     cancel_event: threading.Event | None = None,
     max_workers: int | None = None,
+    conflict_resolver: ConflictResolver | None = None,
+    default_conflict_action: ConflictAction = ConflictAction.RENAME,
 ) -> TransferReport:
     """Move selected files and folders to ``destination`` with O(1) same-drive rename."""
     from src.features.copiar.service import execute_transfer
@@ -81,6 +84,8 @@ def execute_move(
         progress_callback=progress_callback,
         cancel_event=cancel_event,
         max_workers=max_workers,
+        conflict_resolver=conflict_resolver,
+        default_conflict_action=default_conflict_action,
     )
 
 
@@ -95,6 +100,8 @@ class MoveService:
         progress_callback: Callable[[TransferProgress], None] | None = None,
         cancel_event: threading.Event | None = None,
         max_workers: int | None = None,
+        conflict_resolver: ConflictResolver | None = None,
+        default_conflict_action: ConflictAction = ConflictAction.RENAME,
     ) -> TransferReport:
         return execute_move(
             sources=sources,
@@ -102,6 +109,8 @@ class MoveService:
             progress_callback=progress_callback,
             cancel_event=cancel_event,
             max_workers=max_workers,
+            conflict_resolver=conflict_resolver,
+            default_conflict_action=default_conflict_action,
         )
 
     def undo(self, items: Sequence[TransferItemResult]) -> TransferReport:

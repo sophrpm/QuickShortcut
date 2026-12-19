@@ -324,27 +324,40 @@ class TestCopyConflictResolution(unittest.TestCase):
         for idx in range(3):
             self.assertEqual((self.dst_dir / f"item_{idx}.txt").read_text(encoding="utf-8"), f"new_{idx}")
 
-    def test_copy_conflict_folder_merge_and_same_file_guard(self) -> None:
+    def test_copy_conflict_folder_replace_removes_stale_content_and_same_file_guard(self) -> None:
         src_folder = self.src_dir / "Proyecto"
         dst_folder = self.dst_dir / "Proyecto"
         src_folder.mkdir()
-        dst_folder.mkdir()
+        (dst_folder / "sub_antigua").mkdir(parents=True)
         (src_folder / "shared.txt").write_text("nuevo", encoding="utf-8")
         (src_folder / "only_src.txt").write_text("extra", encoding="utf-8")
         (dst_folder / "shared.txt").write_text("viejo", encoding="utf-8")
-        (dst_folder / "only_dst.txt").write_text("conservar", encoding="utf-8")
+        stale_file = dst_folder / "only_dst.txt"
+        stale_file.write_text("viejo_sobrante", encoding="utf-8")
+        os.chmod(stale_file, 0o444)
+        (dst_folder / "sub_antigua" / "antiguo.txt").write_text("antiguo", encoding="utf-8")
+
+        prompts: list[ConflictInfo] = []
+
+        def _resolver(info: ConflictInfo) -> ConflictDecision:
+            prompts.append(info)
+            return ConflictDecision(action=ConflictAction.OVERWRITE, apply_to_all=False)
 
         report = execute_copy(
             [src_folder],
             self.dst_dir,
-            conflict_resolver=lambda _info: ConflictDecision(
-                action=ConflictAction.OVERWRITE, apply_to_all=True
-            ),
+            conflict_resolver=_resolver,
         )
         self.assertFalse(report.has_errors)
+        self.assertEqual(len(prompts), 1)
+        self.assertTrue(prompts[0].is_dir)
+        self.assertEqual(report.success_count, 1)
+        self.assertEqual(report.overwritten_count, 1)
         self.assertEqual((dst_folder / "shared.txt").read_text(encoding="utf-8"), "nuevo")
         self.assertEqual((dst_folder / "only_src.txt").read_text(encoding="utf-8"), "extra")
-        self.assertEqual((dst_folder / "only_dst.txt").read_text(encoding="utf-8"), "conservar")
+        self.assertFalse(stale_file.exists())
+        self.assertFalse((dst_folder / "sub_antigua").exists())
+        self.assertEqual(list(self.dst_dir.glob(".__qs_replace_*")), [])
 
         # Copying a file onto itself with OVERWRITE must skip safely without truncating it
         same = self.dst_dir / "solo.txt"
@@ -357,6 +370,207 @@ class TestCopyConflictResolution(unittest.TestCase):
         self.assertEqual(same_rep.success_count, 0)
         self.assertEqual(len(same_rep.skipped), 1)
         self.assertEqual(same.read_text(encoding="utf-8"), "intacto")
+
+        # Copying a folder onto itself with OVERWRITE must skip safely without deleting it
+        same_dir_rep = execute_copy(
+            [dst_folder],
+            self.dst_dir,
+            conflict_resolver=lambda _info: ConflictDecision(action=ConflictAction.OVERWRITE),
+        )
+        self.assertEqual(same_dir_rep.success_count, 0)
+        self.assertEqual(len(same_dir_rep.skipped), 1)
+        self.assertTrue((dst_folder / "shared.txt").exists())
+
+        # Copying a nested subfolder over its own ancestor with OVERWRITE must be rejected safely
+        nested_same_name = dst_folder / "sub" / "Proyecto"
+        nested_same_name.mkdir(parents=True)
+        (nested_same_name / "keep.txt").write_text("seguro", encoding="utf-8")
+        anc_rep = execute_copy(
+            [nested_same_name],
+            self.dst_dir,
+            conflict_resolver=lambda _info: ConflictDecision(action=ConflictAction.OVERWRITE),
+        )
+        self.assertTrue(anc_rep.has_errors)
+        self.assertEqual(anc_rep.success_count, 0)
+        self.assertTrue((nested_same_name / "keep.txt").exists())
+
+    def test_copy_empty_folder_and_replace_nonempty_destination_with_empty(self) -> None:
+        empty_src = self.src_dir / "Vacia"
+        empty_src.mkdir()
+
+        first_rep = execute_copy([empty_src], self.dst_dir)
+        self.assertFalse(first_rep.has_errors)
+        self.assertEqual(first_rep.success_count, 1)
+        self.assertTrue((self.dst_dir / "Vacia").is_dir())
+
+        # Populate destination folder with old content, then overwrite with empty source folder
+        (self.dst_dir / "Vacia" / "viejo.txt").write_text("obsoleto", encoding="utf-8")
+        rep = execute_copy(
+            [empty_src],
+            self.dst_dir,
+            conflict_resolver=lambda _info: ConflictDecision(action=ConflictAction.OVERWRITE),
+        )
+        self.assertFalse(rep.has_errors)
+        self.assertEqual(rep.success_count, 1)
+        self.assertEqual(rep.overwritten_count, 1)
+        self.assertTrue((self.dst_dir / "Vacia").is_dir())
+        self.assertEqual(list((self.dst_dir / "Vacia").iterdir()), [])
+
+    def test_copy_folder_replace_rolls_back_on_cancel(self) -> None:
+        src_folder = self.src_dir / "RollbackDir"
+        dst_folder = self.dst_dir / "RollbackDir"
+        src_folder.mkdir()
+        dst_folder.mkdir()
+        (src_folder / "big.bin").write_bytes(b"N" * (5 * 1024 * 1024))
+        (dst_folder / "original.txt").write_text("preservar", encoding="utf-8")
+
+        cancel = threading.Event()
+
+        def _on_progress(prog: object) -> None:
+            phase = getattr(prog, "phase", "")
+            if phase == "transferring":
+                cancel.set()
+
+        rep = execute_copy(
+            [src_folder],
+            self.dst_dir,
+            progress_callback=_on_progress,
+            cancel_event=cancel,
+            conflict_resolver=lambda _info: ConflictDecision(action=ConflictAction.OVERWRITE),
+        )
+        self.assertTrue(rep.cancelled)
+        self.assertTrue((dst_folder / "original.txt").exists())
+        self.assertEqual((dst_folder / "original.txt").read_text(encoding="utf-8"), "preservar")
+        self.assertEqual(list(self.dst_dir.glob(".__qs_replace_*")), [])
+
+    def test_copy_overwrite_hidden_destination_file(self) -> None:
+        import ctypes
+
+        src_f = self.src_dir / "oculto.txt"
+        dst_f = self.dst_dir / "oculto.txt"
+        src_f.write_text("contenido nuevo", encoding="utf-8")
+        dst_f.write_text("contenido oculto viejo", encoding="utf-8")
+        if os.name == "nt":
+            ctypes.windll.kernel32.SetFileAttributesW(str(dst_f), 0x02)  # FILE_ATTRIBUTE_HIDDEN
+
+        rep = execute_copy(
+            [src_f],
+            self.dst_dir,
+            conflict_resolver=lambda _info: ConflictDecision(action=ConflictAction.OVERWRITE),
+        )
+        self.assertFalse(rep.has_errors)
+        self.assertEqual(rep.success_count, 1)
+        self.assertEqual(dst_f.read_text(encoding="utf-8"), "contenido nuevo")
+
+    def test_move_conflicts_same_and_cross_volume_preserve_skipped_and_replace_dirs(self) -> None:
+        from unittest.mock import patch
+
+        now = time.time()
+
+        # 1) Same-volume MOVE OVERWRITE on a read-only file
+        s_file = self.src_dir / "reporte.txt"
+        d_file = self.dst_dir / "reporte.txt"
+        s_file.write_text("v2", encoding="utf-8")
+        d_file.write_text("v1", encoding="utf-8")
+        os.chmod(d_file, 0o444)
+
+        rep_file = execute_move(
+            [s_file],
+            self.dst_dir,
+            conflict_resolver=lambda _info: ConflictDecision(action=ConflictAction.OVERWRITE),
+        )
+        self.assertFalse(rep_file.has_errors)
+        self.assertEqual(rep_file.success_count, 1)
+        self.assertEqual(rep_file.overwritten_count, 1)
+        self.assertFalse(s_file.exists())
+        self.assertEqual(d_file.read_text(encoding="utf-8"), "v2")
+
+        # 2) Same-volume MOVE OVERWRITE on a directory replaces destination completely
+        s_dir = self.src_dir / "CarpetaMove"
+        d_dir = self.dst_dir / "CarpetaMove"
+        s_dir.mkdir()
+        d_dir.mkdir()
+        (s_dir / "nuevo.txt").write_text("nuevo", encoding="utf-8")
+        (d_dir / "viejo.txt").write_text("viejo", encoding="utf-8")
+
+        rep_dir = execute_move(
+            [s_dir],
+            self.dst_dir,
+            conflict_resolver=lambda _info: ConflictDecision(action=ConflictAction.OVERWRITE),
+        )
+        self.assertFalse(rep_dir.has_errors)
+        self.assertEqual(rep_dir.success_count, 1)
+        self.assertEqual(rep_dir.overwritten_count, 1)
+        self.assertFalse(s_dir.exists())
+        self.assertEqual((d_dir / "nuevo.txt").read_text(encoding="utf-8"), "nuevo")
+        self.assertFalse((d_dir / "viejo.txt").exists())
+
+        # 3) Same-volume MOVE RENAME_TARGET keeps existing as (1) and moves source to original name
+        s_rt = self.src_dir / "nota.txt"
+        d_rt = self.dst_dir / "nota.txt"
+        s_rt.write_text("entrante", encoding="utf-8")
+        d_rt.write_text("previo", encoding="utf-8")
+
+        rep_rt = execute_move(
+            [s_rt],
+            self.dst_dir,
+            conflict_resolver=lambda _info: ConflictDecision(action=ConflictAction.RENAME_TARGET),
+        )
+        self.assertFalse(rep_rt.has_errors)
+        self.assertEqual(rep_rt.target_renamed_count, 1)
+        self.assertFalse(s_rt.exists())
+        self.assertEqual((self.dst_dir / "nota.txt").read_text(encoding="utf-8"), "entrante")
+        self.assertEqual((self.dst_dir / "nota (1).txt").read_text(encoding="utf-8"), "previo")
+
+        # 4) Conditional MOVE (OVERWRITE_OLDER) on a directory must NOT delete skipped source files
+        for label, force_cross in (("same_vol", False), ("cross_vol", True)):
+            with self.subTest(mode=label):
+                src_m = self.src_dir / f"Mix_{label}"
+                dst_m = self.dst_dir / f"Mix_{label}"
+                src_m.mkdir()
+                dst_m.mkdir()
+
+                s_new = src_m / "actualizado.txt"
+                d_old = dst_m / "actualizado.txt"
+                s_new.write_text("src_newer", encoding="utf-8")
+                d_old.write_text("dst_older", encoding="utf-8")
+                os.utime(s_new, (now, now))
+                os.utime(d_old, (now - 300, now - 300))
+
+                s_old = src_m / "conservar_en_origen.txt"
+                d_new = dst_m / "conservar_en_origen.txt"
+                s_old.write_text("src_older_must_survive", encoding="utf-8")
+                d_new.write_text("dst_newer", encoding="utf-8")
+                os.utime(s_old, (now - 300, now - 300))
+                os.utime(d_new, (now, now))
+
+                if force_cross:
+                    with (
+                        patch("src.features.copiar.planner.is_same_device", return_value=False),
+                        patch("src.features.mover.worker.is_same_device", return_value=False),
+                    ):
+                        rep_m = execute_move(
+                            [src_m],
+                            self.dst_dir,
+                            conflict_resolver=lambda _info: ConflictDecision(
+                                action=ConflictAction.OVERWRITE_OLDER, apply_to_all=True
+                            ),
+                        )
+                else:
+                    rep_m = execute_move(
+                        [src_m],
+                        self.dst_dir,
+                        conflict_resolver=lambda _info: ConflictDecision(
+                            action=ConflictAction.OVERWRITE_OLDER, apply_to_all=True
+                        ),
+                    )
+                self.assertFalse(rep_m.has_errors)
+                self.assertEqual(d_old.read_text(encoding="utf-8"), "src_newer")
+                self.assertFalse(s_new.exists())
+                # Skipped file MUST stay untouched in destination AND survive intact in source
+                self.assertEqual(d_new.read_text(encoding="utf-8"), "dst_newer")
+                self.assertTrue(s_old.exists())
+                self.assertEqual(s_old.read_text(encoding="utf-8"), "src_older_must_survive")
 
     def test_copy_conflict_overwrite_all_older_files(self) -> None:
         now = time.time()
@@ -642,6 +856,25 @@ class TestStaticAndGuiStartupIntegrity(unittest.TestCase):
                 fc = FileConflictDialog(conflict_info, DARK_PALETTE, True)
                 self.assertIn("El archivo de destino ya existe", fc.windowTitle())
                 self.assertIn(f"v{__version__}", fc.windowTitle())
+
+                # Verify folder conflict dialog shows "Sobrescribir" / "Sobrescribir todos" (never "Fusionar")
+                from PySide6.QtWidgets import QPushButton, QToolButton
+
+                dir_src = Path(td) / "dir_a"
+                dir_dst = Path(td) / "dir_b"
+                dir_src.mkdir()
+                dir_dst.mkdir()
+                dir_conflict = build_conflict_info(
+                    dir_src, dir_dst, is_dir=True, action=ActionType.MOVE
+                )
+                fc_dir = FileConflictDialog(dir_conflict, DARK_PALETTE, True)
+                tile_texts = [btn.text() for btn in fc_dir.findChildren(QToolButton)]
+                push_texts = [btn.text() for btn in fc_dir.findChildren(QPushButton)]
+                self.assertIn("Sobrescribir", tile_texts)
+                self.assertIn("Sobrescribir todos", tile_texts)
+                self.assertFalse(any("Fusionar" in t for t in tile_texts + push_texts))
+                self.assertIn("Cancelar movimiento", push_texts)
+
                 cf = CreateFolderDialog(td, DARK_PALETTE, True)
                 pd = TransferProgressDialog(
                     ActionType.COPY, td, td, 2, threading.Event(), DARK_PALETTE, True
@@ -652,7 +885,7 @@ class TestStaticAndGuiStartupIntegrity(unittest.TestCase):
                 self.assertIn(f"v{__version__}", qm._window.windowTitle())
                 self.assertIn(f"v{__version__}", sw.windowTitle())
                 qt_app.processEvents()
-                for dlg in (sd, cd, fc, cf, pd, od, sw):
+                for dlg in (sd, cd, fc, fc_dir, cf, pd, od, sw):
                     dlg.close()
                 qm._window.allow_close()
                 qm._window.close()

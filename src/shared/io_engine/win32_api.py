@@ -275,12 +275,18 @@ def get_sector_alignment(path_str: str) -> int:
 
 
 def clear_readonly_attribute(path_lp: str) -> None:
-    """Clear ``FILE_ATTRIBUTE_READONLY`` via Win32 ``SetFileAttributesW`` without Path overhead."""
+    """Clear blocking ``READONLY|HIDDEN|SYSTEM`` attributes via Win32 ``SetFileAttributesW``.
+
+    Only invoked on ``ERROR_ACCESS_DENIED`` fallback paths (zero hot-path overhead)
+    so overwriting or deleting read-only, hidden, or system files matches Windows Explorer.
+    """
     if KERNEL32 is None:
         return
+    blocking_mask = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
     attrs = int(KERNEL32.GetFileAttributesW(path_lp))
-    if attrs != INVALID_FILE_ATTRIBUTES and (attrs & FILE_ATTRIBUTE_READONLY):
-        KERNEL32.SetFileAttributesW(path_lp, attrs & ~FILE_ATTRIBUTE_READONLY)
+    if attrs != INVALID_FILE_ATTRIBUTES and (attrs & blocking_mask):
+        cleaned = attrs & ~blocking_mask
+        KERNEL32.SetFileAttributesW(path_lp, cleaned or FILE_ATTRIBUTE_NORMAL)
 
 
 def map_win32_error(win_err: int, path_str: str) -> Exception:

@@ -61,7 +61,7 @@ ADVERTENCIAS DE SEGURIDAD
 • Configure únicamente ejecutables (.exe) o scripts de fuentes confiables. QuickShortcut inicia el programa con los mismos permisos de su sesión actual de Windows.
 
 ⚠ 3. ARCHIVOS, UNIDADES EXTRAÍBLES Y COLISIONES
-• Al copiar, si existen archivos o carpetas con el mismo nombre en destino, QuickShortcut abre una ventana comparativa para elegir entre Sobrescribir, Omitir, Conservar ambos o aplicar reglas en lote (más antiguos, más pequeños, tamaño diferente o renombrar copiados/destino); al mover mantiene protección anti-colisión y verifica siempre el espacio libre antes de transferir entre discos. Evite desconectar discos USB o unidades de red durante una transferencia en curso.
+• Al copiar o mover, si existen archivos o carpetas con el mismo nombre en destino, QuickShortcut abre una ventana comparativa para elegir entre Sobrescribir (reemplaza el archivo o la carpeta destino completa sin dejar contenido antiguo), Omitir, Conservar ambos o aplicar reglas en lote (más antiguos, más pequeños, tamaño diferente o renombrar entrantes/destino), verificando siempre el espacio libre antes de transferir entre discos. Evite desconectar discos USB o unidades de red durante una transferencia en curso.
 
 ⚠ 4. LÍMITES DE PRIVILEGIOS DE WINDOWS (UIPI / ADMINISTRADOR)
 • Por seguridad de Windows (User Interface Privilege Isolation), si ejecuta una ventana con privilegios de Administrador (por ejemplo Everything con run_as_admin=1) mientras QuickShortcut corre como usuario estándar, Windows bloqueará la lectura de su selección. Activa el interruptor "Siempre Admin" en el panel izquierdo para solucionarlo.

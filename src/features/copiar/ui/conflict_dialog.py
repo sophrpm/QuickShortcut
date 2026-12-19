@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from src import __version__
+from src.config.models import ActionType
 from src.features.copiar.conflicts import ConflictAction, ConflictDecision, ConflictInfo
 from src.features.copiar.ui.conflict_media import (
     create_conflict_tile_icon,
@@ -77,10 +78,11 @@ class FileConflictDialog(QDialog):
         root.setContentsMargins(0, 0, 0, 14)
         root.setSpacing(0)
 
-        # Optional same-file safety notice
+        # Optional same-file/folder safety notice
         if conflict.is_same_file:
+            same_noun = "la misma carpeta" if conflict.is_dir else "el mismo archivo"
             warn = QLabel(
-                "Aviso: el origen y el destino apuntan exactamente al mismo archivo. "
+                f"Aviso: el origen y el destino apuntan exactamente a {same_noun}. "
                 "Elige Omitir o Conservar ambos para crear una copia."
             )
             warn.setWordWrap(True)
@@ -144,6 +146,19 @@ class FileConflictDialog(QDialog):
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
 
+        is_move = conflict.action is ActionType.MOVE
+        rename_incoming_lbl = (
+            "Renombrar todos los elementos movidos"
+            if is_move
+            else "Renombrar todos los archivos copiados"
+        )
+        rename_incoming_tip = (
+            "Conserva todos los elementos existentes en destino y guarda cada elemento movido como «nombre (1).ext»."
+            if is_move
+            else "Conserva todos los archivos existentes en destino y guarda cada copia como «nombre (1).ext»."
+        )
+        incoming_verb = "mueve" if is_move else "copia"
+
         batch_specs: list[tuple[int, int, str, ConflictAction, str, bool]] = [
             (
                 0,
@@ -156,9 +171,9 @@ class FileConflictDialog(QDialog):
             (
                 0,
                 1,
-                "Renombrar todos los archivos copiados",
+                rename_incoming_lbl,
                 ConflictAction.RENAME,
-                "Conserva todos los archivos existentes en destino y guarda cada copia como «nombre (1).ext».",
+                rename_incoming_tip,
                 True,
             ),
             (
@@ -174,7 +189,7 @@ class FileConflictDialog(QDialog):
                 1,
                 "Renombrar todos los archivos de destino",
                 ConflictAction.RENAME_TARGET,
-                "Renombra cada archivo existente en destino a «nombre (1).ext» y copia el nuevo con el nombre original.",
+                f"Renombra cada elemento existente en destino a «nombre (1).ext» y {incoming_verb} el nuevo con el nombre original.",
                 not conflict.is_same_file,
             ),
             (
@@ -225,20 +240,21 @@ class FileConflictDialog(QDialog):
         # Compact footer with remaining conflict counter & Cancel button
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 6, 0, 0)
+        op_noun = "el movimiento" if is_move else "la copia"
         rem = conflict.remaining_conflicts
         if rem > 0:
             rem_phrase = "Queda 1 conflicto más" if rem == 1 else f"Quedan {rem} conflictos más"
             status_txt = f"{rem_phrase} en este lote · Pulsa Esc para cancelar"
         else:
-            status_txt = "Pulsa Esc o Cancelar para detener la copia"
+            status_txt = f"Pulsa Esc o Cancelar para detener {op_noun}"
         status_lbl = QLabel(status_txt)
         status_lbl.setStyleSheet(f"color: {p['muted']}; font-size: 8pt;")
         footer.addWidget(status_lbl, 1)
 
-        cancel_btn = QPushButton("Cancelar copia")
+        cancel_btn = QPushButton("Cancelar movimiento" if is_move else "Cancelar copia")
         cancel_btn.setObjectName("SecondaryBtn")
         cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        cancel_btn.setToolTip("Detener toda la operación de copia sin modificar archivos")
+        cancel_btn.setToolTip(f"Detener toda la operación de {'movimiento' if is_move else 'copia'} sin modificar archivos")
         cancel_btn.clicked.connect(lambda: self._choose(ConflictAction.CANCEL, apply_to_all=False))
         footer.addWidget(cancel_btn, 0)
         more_layout.addLayout(footer)
@@ -365,29 +381,33 @@ class FileConflictDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        overwrite_lbl = "Fusionar" if conflict.is_dir else "Sobrescribir"
-        overwrite_all_lbl = "Fusionar todos" if conflict.is_dir else "Sobrescribir todos"
+        overwrite_tip = (
+            "Reemplaza por completo la carpeta existente en el destino por la de origen"
+            if conflict.is_dir
+            else "Reemplaza este archivo en el destino"
+        )
+        overwrite_all_tip = (
+            "Reemplaza todos los archivos y carpetas en conflicto de esta operación"
+        )
 
         tile_specs: list[tuple[str, str, ConflictAction, bool, bool, bool, str]] = [
             (
                 "overwrite",
-                overwrite_lbl,
+                "Sobrescribir",
                 ConflictAction.OVERWRITE,
                 False,
                 False,
                 not conflict.is_same_file,
-                "Reemplaza este elemento en el destino"
-                if not conflict.is_dir
-                else "Combina el contenido dentro de la carpeta destino",
+                overwrite_tip,
             ),
             (
                 "overwrite_all",
-                overwrite_all_lbl,
+                "Sobrescribir todos",
                 ConflictAction.OVERWRITE,
                 True,
                 False,
                 not conflict.is_same_file,
-                "Reemplaza todos los elementos en conflicto de esta copia",
+                overwrite_all_tip,
             ),
             (
                 "skip",
@@ -396,7 +416,7 @@ class FileConflictDialog(QDialog):
                 False,
                 True,  # Highlighted safe primary tile (matching blue Skip tile)
                 True,
-                "Conserva el archivo existente y continúa con el siguiente",
+                "Conserva el elemento existente y continúa con el siguiente",
             ),
             (
                 "skip_all",
@@ -405,7 +425,7 @@ class FileConflictDialog(QDialog):
                 True,
                 False,
                 True,
-                "Omite automáticamente todos los archivos que ya existan en destino",
+                "Omite automáticamente todos los elementos que ya existan en destino",
             ),
             (
                 "keep_both",
@@ -414,7 +434,7 @@ class FileConflictDialog(QDialog):
                 False,
                 False,
                 True,
-                "Conserva el archivo existente y renombra esta copia como «nombre (1).ext»",
+                "Conserva el elemento existente y renombra el entrante como «nombre (1)»",
             ),
         ]
 

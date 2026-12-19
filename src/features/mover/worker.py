@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import threading
+from pathlib import Path
 
 from src.config.models import ActionType
 from src.features.copiar.models import (
@@ -11,11 +13,36 @@ from src.features.copiar.models import (
     TransferItemResult,
     TransferReport,
 )
-from src.features.copiar.worker import execute_copy_item
-from src.shared.io_engine import ProgressTracker
+from src.features.copiar.planner import is_same_device
+from src.features.copiar.worker import (
+    apply_pre_renames,
+    execute_copy_item,
+    format_file_error,
+    remove_tree_robust,
+    restore_staged_dir,
+    rollback_pre_renames,
+    stage_existing_dir_for_replace,
+)
+from src.shared.io_engine import (
+    IOTransferCancelledError,
+    ProgressTracker,
+    fast_delete_file,
+    fast_move_file,
+)
 from src.utils.logger import get_logger
 
 logger = get_logger("features.mover.worker")
+
+
+def _prune_empty_dirs(root_dir: Path) -> None:
+    """Remove empty directories inside ``root_dir`` bottom-up, preserving any remaining files."""
+    if not root_dir.exists() or not root_dir.is_dir():
+        return
+    for current, _dirs, _files in os.walk(str(root_dir), topdown=False):
+        try:
+            os.rmdir(current)
+        except OSError:
+            pass
 
 
 def execute_same_device_move(
@@ -23,41 +50,165 @@ def execute_same_device_move(
     tracker: ProgressTracker,
     report: TransferReport,
 ) -> None:
-    """Perform an O(1) instant same-volume rename via ``shutil.move``."""
+    """Perform an O(1) instant same-volume rename/replace via Win32 ``MoveFileExW`` / ``shutil.move``."""
+    applied_renames = apply_pre_renames(item.pre_renames, report)
+    if applied_renames is None:
+        return
+
+    staged_old: Path | None = None
+    if item.replace_existing_dir and item.target.exists():
+        try:
+            staged_old = stage_existing_dir_for_replace(item.target)
+        except OSError as exc:
+            rollback_pre_renames(applied_renames)
+            report.errors.append(format_file_error(item.target, exc))
+            return
+
     try:
-        shutil.move(str(item.source), str(item.target))
-        tracker.complete_file(item.source.name, bytes_delta=item.total_bytes)
-        logger.info(
-            "MOVE (instant) '%s' -> '%s' (renamed=%s)",
-            item.source,
-            item.target,
-            item.renamed,
-        )
-        report.succeeded.append(
-            TransferItemResult(
-                source=item.source,
-                destination=item.target,
-                renamed=item.renamed,
+        if item.overwritten and not item.is_dir:
+            fast_move_file(
+                str(item.source),
+                str(item.target),
+                same_drive=True,
+                replace_existing=True,
+                size_hint=item.total_bytes,
             )
-        )
+        else:
+            shutil.move(str(item.source), str(item.target))
     except PermissionError as exc:
+        restore_staged_dir(staged_old, item.target)
+        rollback_pre_renames(applied_renames)
         logger.error("Permission/lock error on %s: %s", item.source, exc)
         report.errors.append(
             f"'{item.source.name}' está bloqueado por otro proceso o sin permisos suficientes."
         )
+        return
     except FileNotFoundError as exc:
+        restore_staged_dir(staged_old, item.target)
+        rollback_pre_renames(applied_renames)
         logger.error("Missing path during move of %s: %s", item.source, exc)
         report.errors.append(
             f"No se encontró '{item.source.name}' o la unidad dejó de estar disponible."
         )
+        return
     except OSError as exc:
+        restore_staged_dir(staged_old, item.target)
+        rollback_pre_renames(applied_renames)
         logger.error("OS error moving %s -> %s: %s", item.source, item.target, exc)
         report.errors.append(
             f"Error del sistema con '{item.source.name}': {exc.strerror or exc}"
         )
+        return
     except shutil.Error as exc:
+        restore_staged_dir(staged_old, item.target)
+        rollback_pre_renames(applied_renames)
         logger.error("shutil error moving %s -> %s: %s", item.source, item.target, exc)
         report.errors.append(f"No se pudo transferir '{item.source.name}': {exc}")
+        return
+
+    if staged_old is not None:
+        try:
+            remove_tree_robust(staged_old)
+        except OSError as exc:
+            logger.error("Failed removing staged replaced dir %s: %s", staged_old, exc)
+            report.errors.append(format_file_error(item.target, exc))
+            return
+
+    tracker.complete_file(item.source.name, bytes_delta=item.total_bytes)
+    logger.info(
+        "MOVE (instant) '%s' -> '%s' (renamed=%s, overwritten=%s)",
+        item.source,
+        item.target,
+        item.renamed,
+        item.overwritten,
+    )
+    report.succeeded.append(
+        TransferItemResult(
+            source=item.source,
+            destination=item.target,
+            renamed=item.renamed,
+            overwritten=item.overwritten,
+            target_renamed=item.target_renamed,
+        )
+    )
+
+
+def _execute_same_device_merge_move(
+    item: PlannedTransferItem,
+    tracker: ProgressTracker,
+    cancel_event: threading.Event | None,
+    report: TransferReport,
+) -> None:
+    """Move planned files inside a conditionally merged folder on the same volume in O(1) per file."""
+    applied_renames = apply_pre_renames(item.pre_renames, report)
+    if applied_renames is None:
+        return
+
+    created_any_dir = False
+    try:
+        for dir_path in item.dir_paths:
+            if not dir_path.exists():
+                created_any_dir = True
+            dir_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        rollback_pre_renames(applied_renames)
+        report.errors.append(format_file_error(item.target, exc))
+        return
+
+    if not item.file_tasks:
+        tracker.complete_file(item.source.name)
+        if item.has_skipped_children and not created_any_dir:
+            report.skipped.append(item.source)
+            return
+    else:
+        for src_f, dst_f, f_size, allow_overwrite in item.file_tasks:
+            if cancel_event is not None and cancel_event.is_set():
+                report.cancelled = True
+                return
+            try:
+                fast_move_file(
+                    str(src_f),
+                    str(dst_f),
+                    same_drive=True,
+                    replace_existing=allow_overwrite,
+                    size_hint=f_size,
+                    cancel_event=cancel_event,
+                )
+                tracker.complete_file(src_f.name, bytes_delta=f_size)
+            except IOTransferCancelledError:
+                report.cancelled = True
+                return
+            except OSError as exc:
+                report.errors.append(format_file_error(src_f, exc))
+                return
+
+    if item.has_skipped_children:
+        _prune_empty_dirs(item.source)
+    else:
+        try:
+            remove_tree_robust(item.source)
+        except OSError as exc:
+            report.errors.append(
+                f"'{item.source.name}' se movió pero no se pudo eliminar el origen: {exc.strerror or exc}"
+            )
+            return
+
+    logger.info(
+        "MOVE (same-volume merge) '%s' -> '%s' (files=%d, skipped_children=%s)",
+        item.source,
+        item.target,
+        len(item.file_tasks),
+        item.has_skipped_children,
+    )
+    report.succeeded.append(
+        TransferItemResult(
+            source=item.source,
+            destination=item.target,
+            renamed=item.renamed,
+            overwritten=item.overwritten,
+            target_renamed=item.target_renamed,
+        )
+    )
 
 
 def execute_cross_device_move(
@@ -67,7 +218,11 @@ def execute_cross_device_move(
     worker_count: int,
     report: TransferReport,
 ) -> None:
-    """Copy a tree across drives at 200-300+ MB/s and remove the source only after full success."""
+    """Copy a tree across drives at 200-300+ MB/s and remove moved source items after full success."""
+    if item.is_dir and item.merge_existing_dir and is_same_device(item.source, item.target.parent):
+        _execute_same_device_merge_move(item, tracker, cancel_event, report)
+        return
+
     copied_ok = execute_copy_item(
         item=item,
         action=ActionType.MOVE,
@@ -79,11 +234,21 @@ def execute_cross_device_move(
     if not copied_ok:
         return
 
+    if item.is_dir and item.merge_existing_dir and item.has_skipped_children and not item.file_tasks:
+        report.skipped.append(item.source)
+        return
+
     try:
         if item.is_dir:
-            shutil.rmtree(str(item.source))
+            if item.has_skipped_children:
+                # Preserve skipped source files (matching Windows Explorer Move semantics).
+                for src_f, _dst_f, _f_size, _allow_ov in item.file_tasks:
+                    fast_delete_file(str(src_f))
+                _prune_empty_dirs(item.source)
+            else:
+                remove_tree_robust(item.source)
         else:
-            item.source.unlink()
+            fast_delete_file(str(item.source))
     except PermissionError as exc:
         logger.error("Cross-device move copied but source locked %s: %s", item.source, exc)
         report.errors.append(
@@ -98,13 +263,20 @@ def execute_cross_device_move(
         return
 
     logger.info(
-        "MOVE (cross-volume) '%s' -> '%s' (files=%d, bytes=%d, renamed=%s)",
+        "MOVE (cross-volume) '%s' -> '%s' (files=%d, bytes=%d, renamed=%s, overwritten=%s)",
         item.source,
         item.target,
         len(item.file_tasks),
         item.total_bytes,
         item.renamed,
+        item.overwritten,
     )
     report.succeeded.append(
-        TransferItemResult(source=item.source, destination=item.target, renamed=item.renamed)
+        TransferItemResult(
+            source=item.source,
+            destination=item.target,
+            renamed=item.renamed,
+            overwritten=item.overwritten,
+            target_renamed=item.target_renamed,
+        )
     )

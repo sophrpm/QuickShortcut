@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import errno
+import os
 import shutil
+import stat
+import sys
 import threading
 from pathlib import Path
+from typing import Callable
+from uuid import uuid4
 
 from src.config.models import ActionType
 from src.features.copiar.models import (
@@ -18,8 +23,10 @@ from src.shared.io_engine import (
     LARGE_FILE_THRESHOLD_BYTES,
     IOTransferCancelledError,
     ProgressTracker,
+    clear_readonly_attribute,
     fast_copy_file,
     run_tiered_batch,
+    to_long_path,
 )
 from src.utils.logger import get_logger
 
@@ -44,6 +51,95 @@ def format_file_error(src: Path, exc: Exception) -> str:
     return f"No se pudo transferir '{src.name}': {exc}"
 
 
+def remove_tree_robust(path: Path) -> None:
+    """Delete a directory tree even when it contains read-only, hidden, or system files."""
+    if not path.exists():
+        return
+
+    def _clear_and_retry(func: Callable[[str], object], path_str: str, _exc: object) -> None:
+        clear_readonly_attribute(to_long_path(path_str))
+        try:
+            os.chmod(path_str, stat.S_IWRITE)
+        except OSError:
+            pass
+        func(path_str)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(str(path), onexc=_clear_and_retry)
+    else:
+        shutil.rmtree(str(path), onerror=_clear_and_retry)
+
+
+def stage_existing_dir_for_replace(target: Path) -> Path | None:
+    """Atomically move an existing destination directory aside before replacing it.
+
+    Renaming before writing checks for open file locks inside ``target`` up front
+    and allows clean transactional rollback if the transfer fails or is cancelled.
+    """
+    if not target.exists():
+        return None
+    if not target.is_dir():
+        raise FileExistsError(
+            errno.EEXIST, f"El destino no es una carpeta: {target}", str(target)
+        )
+    staged = target.parent / f".__qs_replace_{uuid4().hex[:10]}_{target.name}"
+    target.rename(staged)
+    return staged
+
+
+def restore_staged_dir(staged: Path | None, target: Path) -> None:
+    """Roll back a staged destination directory after a failed or cancelled transfer."""
+    if staged is None or not staged.exists():
+        return
+    try:
+        if target.exists():
+            if target.is_dir():
+                remove_tree_robust(target)
+            else:
+                target.unlink()
+        staged.rename(target)
+        logger.info("Rolled back staged directory '%s' -> '%s'", staged, target)
+    except OSError as exc:
+        logger.error("Failed rolling back staged directory '%s' -> '%s': %s", staged, target, exc)
+
+
+def rollback_pre_renames(applied: list[tuple[Path, Path]]) -> None:
+    """Restore any destination items renamed by ``apply_pre_renames`` in reverse order."""
+    for original_dst, backup_dst in reversed(applied):
+        try:
+            if backup_dst.exists() and not original_dst.exists():
+                backup_dst.rename(original_dst)
+        except OSError as exc:
+            logger.error("Failed rolling back rename '%s' -> '%s': %s", backup_dst, original_dst, exc)
+
+
+def apply_pre_renames(
+    pre_renames: list[tuple[Path, Path]],
+    report: TransferReport,
+) -> list[tuple[Path, Path]] | None:
+    """Apply deferred destination target renames; returns applied pairs or None on error."""
+    applied: list[tuple[Path, Path]] = []
+    for existing_dst, backup_dst in pre_renames:
+        if not existing_dst.exists():
+            continue
+        final_backup = (
+            resolve_collision(
+                backup_dst.parent, existing_dst.name, is_dir=existing_dst.is_dir()
+            )
+            if backup_dst.exists()
+            else backup_dst
+        )
+        try:
+            existing_dst.rename(final_backup)
+            applied.append((existing_dst, final_backup))
+            logger.info("Renamed existing target '%s' -> '%s'", existing_dst, final_backup)
+        except OSError as exc:
+            rollback_pre_renames(applied)
+            report.errors.append(format_file_error(existing_dst, exc))
+            return None
+    return applied
+
+
 def execute_copy_item(
     item: PlannedTransferItem,
     action: ActionType,
@@ -58,34 +154,37 @@ def execute_copy_item(
     """
     # Apply deferred destination target renames (RENAME_TARGET / RENAME_OLDER_TARGET)
     # before writing new files so planning never mutates disk on cancel or ENOSPC.
-    for existing_dst, backup_dst in item.pre_renames:
-        if not existing_dst.exists():
-            continue
-        final_backup = (
-            resolve_collision(
-                backup_dst.parent, existing_dst.name, is_dir=existing_dst.is_dir()
-            )
-            if backup_dst.exists()
-            else backup_dst
-        )
+    applied_renames = apply_pre_renames(item.pre_renames, report)
+    if applied_renames is None:
+        return False
+
+    staged_old: Path | None = None
+    if item.replace_existing_dir and item.target.exists():
         try:
-            existing_dst.rename(final_backup)
-            logger.info("Renamed existing target '%s' -> '%s'", existing_dst, final_backup)
+            staged_old = stage_existing_dir_for_replace(item.target)
         except OSError as exc:
-            report.errors.append(format_file_error(existing_dst, exc))
+            rollback_pre_renames(applied_renames)
+            report.errors.append(format_file_error(item.target, exc))
             return False
 
+    created_any_dir = False
     try:
         for dir_path in item.dir_paths:
+            if not dir_path.exists():
+                created_any_dir = True
             dir_path.mkdir(parents=True, exist_ok=True)
     except PermissionError as exc:
         logger.error("Permission error creating destination dir %s: %s", item.target, exc)
+        restore_staged_dir(staged_old, item.target)
+        rollback_pre_renames(applied_renames)
         report.errors.append(
             f"Sin permisos para crear la carpeta '{item.target.name}' en el destino."
         )
         return False
     except OSError as exc:
         logger.error("OS error creating destination dir %s: %s", item.target, exc)
+        restore_staged_dir(staged_old, item.target)
+        rollback_pre_renames(applied_renames)
         report.errors.append(
             f"No se pudo crear la carpeta '{item.target.name}': {exc.strerror or exc}"
         )
@@ -94,57 +193,64 @@ def execute_copy_item(
     tasks = item.file_tasks
     if not tasks:
         tracker.complete_file(item.source.name)
-        return True
+        if item.merge_existing_dir and item.has_skipped_children and not created_any_dir:
+            if action is ActionType.COPY:
+                report.skipped.append(item.source)
+            return True
+    else:
+        item_errors: list[str] = []
+        err_lock = threading.Lock()
+        was_cancelled = threading.Event()
 
-    item_errors: list[str] = []
-    err_lock = threading.Lock()
-    was_cancelled = threading.Event()
+        def _copy_one(task: tuple[Path, Path, int, bool]) -> None:
+            src_f, dst_f, f_size, allow_overwrite = task
+            name = src_f.name
+            is_large = f_size >= LARGE_FILE_THRESHOLD_BYTES
+            try:
+                fast_copy_file(
+                    str(src_f),
+                    str(dst_f),
+                    size_hint=f_size,
+                    fail_if_exists=not allow_overwrite,
+                    cancel_event=cancel_event,
+                    on_bytes=(lambda delta, n=name: tracker.add_bytes(delta, n))
+                    if is_large
+                    else None,
+                )
+                tracker.complete_file(name, bytes_delta=0 if is_large else f_size)
+            except IOTransferCancelledError:
+                was_cancelled.set()
+                raise
 
-    def _copy_one(task: tuple[Path, Path, int, bool]) -> None:
-        src_f, dst_f, f_size, allow_overwrite = task
-        name = src_f.name
-        is_large = f_size >= LARGE_FILE_THRESHOLD_BYTES
-        try:
-            fast_copy_file(
-                str(src_f),
-                str(dst_f),
-                size_hint=f_size,
-                fail_if_exists=not allow_overwrite,
-                cancel_event=cancel_event,
-                on_bytes=(lambda delta, n=name: tracker.add_bytes(delta, n)) if is_large else None,
-            )
-            tracker.complete_file(name, bytes_delta=0 if is_large else f_size)
-        except IOTransferCancelledError:
-            was_cancelled.set()
-            raise
+        def _handle_err(task: tuple[Path, Path, int, bool], exc: Exception) -> None:
+            if isinstance(exc, IOTransferCancelledError):
+                was_cancelled.set()
+                return
+            with err_lock:
+                item_errors.append(format_file_error(task[0], exc))
 
-    def _handle_err(task: tuple[Path, Path, int, bool], exc: Exception) -> None:
-        if isinstance(exc, IOTransferCancelledError):
-            was_cancelled.set()
-            return
-        with err_lock:
-            item_errors.append(format_file_error(task[0], exc))
+        batch_res = run_tiered_batch(
+            tasks,
+            size_getter=lambda t: t[2],
+            worker_fn=_copy_one,
+            on_error=_handle_err,
+            cancel_event=cancel_event,
+            max_workers=worker_count,
+        )
 
-    batch_res = run_tiered_batch(
-        tasks,
-        size_getter=lambda t: t[2],
-        worker_fn=_copy_one,
-        on_error=_handle_err,
-        cancel_event=cancel_event,
-        max_workers=worker_count,
-    )
+        if (
+            batch_res.cancelled
+            or was_cancelled.is_set()
+            or (cancel_event is not None and cancel_event.is_set())
+        ):
+            restore_staged_dir(staged_old, item.target)
+            report.cancelled = True
+            return False
 
-    if (
-        batch_res.cancelled
-        or was_cancelled.is_set()
-        or (cancel_event is not None and cancel_event.is_set())
-    ):
-        report.cancelled = True
-        return False
-
-    if item_errors:
-        report.errors.extend(item_errors)
-        return False
+        if item_errors:
+            restore_staged_dir(staged_old, item.target)
+            report.errors.extend(item_errors)
+            return False
 
     if item.is_dir:
         try:
@@ -152,14 +258,23 @@ def execute_copy_item(
         except OSError:
             pass
 
+    if staged_old is not None:
+        try:
+            remove_tree_robust(staged_old)
+        except OSError as exc:
+            logger.error("Failed removing staged replaced dir %s: %s", staged_old, exc)
+            report.errors.append(format_file_error(item.target, exc))
+            return False
+
     if action is ActionType.COPY:
         logger.info(
-            "COPY '%s' -> '%s' (files=%d, bytes=%d, renamed=%s)",
+            "COPY '%s' -> '%s' (files=%d, bytes=%d, renamed=%s, overwritten=%s)",
             item.source,
             item.target,
             len(tasks),
             item.total_bytes,
             item.renamed,
+            item.overwritten,
         )
         report.succeeded.append(
             TransferItemResult(

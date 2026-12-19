@@ -68,6 +68,9 @@ class PlannedTransferItem:
     overwritten: bool = False
     pre_renames: list[tuple[Path, Path]] = field(default_factory=list)
     target_renamed: bool = False
+    replace_existing_dir: bool = False
+    merge_existing_dir: bool = False
+    has_skipped_children: bool = False
 
 
 @dataclass(slots=True)

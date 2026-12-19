@@ -10,8 +10,8 @@ Cada funcionalidad principal del producto **debe vivir en su propia carpeta** ba
 
 | Función | Paquete | Responsabilidad |
 |---|---|---|
-| **Mover** | `src/features/mover/` | Renombrado instantáneo O(1) en el mismo volumen, movimiento ultrarrápido entre discos y deshacer lote (`undo_move_batch`). |
-| **Copiar** | `src/features/copiar/` | Modelos de transferencia, planificación, validación de espacio libre, resolución de colisiones y trabajador paralelo por niveles. |
+| **Mover** | `src/features/mover/` | Renombrado/reemplazo instantáneo O(1) en el mismo volumen, movimiento ultrarrápido entre discos, resolución interactiva de conflictos (preservando archivos omitidos en origen) y deshacer lote (`undo_move_batch`). |
+| **Copiar** | `src/features/copiar/` | Modelos de transferencia, planificación, validación de espacio libre, resolución comparativa de conflictos (`FileConflictDialog` con **Sobrescribir** / reemplazo completo de carpetas con rollback) y trabajador paralelo por niveles. |
 | **Carpetas** | `src/features/carpetas/` | Validación estricta de nombres Windows (reservados, caracteres ilegales, rutas anidadas) y creación segura de directorios. |
 | **Programas** | `src/features/programas/` | Lanzamiento desacoplado de ejecutables (`.exe`), accesos directos (`.lnk`/`.url`) y scripts sin bloquear la interfaz. |
 | **Sistema** | `src/features/sistema/` | Control de ventanas (`WM_CLOSE` con clases protegidas), energía (apagar/reiniciar/suspender/bloquear), inicio automático y elevación UAC. |
@@ -59,7 +59,7 @@ Todo servicio de copia, movimiento o sincronización debe seguir estas reglas de
      - Concurrencia controlada (`<= 2` flujos grandes simultáneos) para evitar contención/thrashing en el controlador de disco.
    - **Respaldo transparente**: Si un volumen virtual, cifrado o de red rechaza `FILE_FLAG_NO_BUFFERING`, degrada automáticamente a `CopyFileExW(COPY_FILE_NO_BUFFERING)` -> `CopyFileExW(0)` (con callback estrangulado cada 2 MB) -> streaming Python de 8 MB con `readinto`/`memoryview`.
 3. **Movimientos O(1) en el mismo volumen**:
-   - Detectar mismo dispositivo antes de escanear subárboles y ejecutar renombrado atómico MFT (`MoveFileExW` / `shutil.move`), evitando lecturas/escrituras innecesarias.
+   - Detectar mismo dispositivo antes de escanear subárboles y ejecutar renombrado/reemplazo atómico MFT (`MoveFileExW` / `shutil.move` con staging seguro al reemplazar carpetas y `pre_renames` con rollback), evitando lecturas/escrituras innecesarias. La limpieza de atributos bloqueantes (`READONLY|HIDDEN|SYSTEM`) solo se ejecuta en el fallback de `ERROR_ACCESS_DENIED` (cero penalización en ruta normal).
 4. **Escaneo nativo sin `stat()` extra**:
    - Usar `iter_dir_fast()` (`FindFirstFileExW` con `FindExInfoBasic` y `FIND_FIRST_EX_LARGE_FETCH`) y prefijo `\\?\` para rutas largas (`>= 240` caracteres).
 5. **Precreación de directorios en una sola pasada**:

@@ -244,11 +244,7 @@ class ActionDispatcher:
                 _ensure_progress_opened()
                 self._host.update_transfer_progress(transfer_id, progress)
 
-        conflict_resolver = (
-            self._host.request_conflict_decision_sync
-            if shortcut.action is ActionType.COPY
-            else None
-        )
+        conflict_resolver = self._host.request_conflict_decision_sync
 
         try:
             report = execute_transfer(

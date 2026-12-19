@@ -1,4 +1,4 @@
-"""Pure domain models, policy evaluator, and contracts for copy conflict resolution."""
+"""Pure domain models, policy evaluator, and contracts for copy and move conflict resolution."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Callable
+
+from src.config.models import ActionType
 
 MTIME_TOLERANCE_SECONDS = 1.0
 
@@ -28,6 +30,7 @@ class ResolvedConflictEffect(str, Enum):
     """Concrete per-item execution effect after evaluating a ``ConflictAction``."""
 
     OVERWRITE = "overwrite"
+    MERGE = "merge"
     RENAME_SOURCE = "rename_source"
     RENAME_TARGET = "rename_target"
     SKIP = "skip"
@@ -47,6 +50,7 @@ class ConflictInfo:
     destination_mtime: float = 0.0
     remaining_conflicts: int = 0
     is_same_file: bool = False
+    action: ActionType = ActionType.COPY
 
     @property
     def is_source_newer(self) -> bool:
@@ -94,9 +98,12 @@ def evaluate_conflict_policy(
 ) -> ResolvedConflictEffect:
     """Resolve a user ``ConflictAction`` against ``ConflictInfo`` into a concrete effect.
 
-    Conditional file rules (older, smaller, size different, rename older target) on a
-    colliding directory return ``OVERWRITE`` so the directory merges and each colliding
-    child file is evaluated individually against the same rule.
+    - ``ConflictAction.OVERWRITE`` returns ``ResolvedConflictEffect.OVERWRITE`` for both
+      files and directories (a colliding directory is replaced cleanly without leaving
+      stale destination contents behind).
+    - Conditional file rules (older, smaller, size different, rename older target) on a
+      colliding directory return ``ResolvedConflictEffect.MERGE`` so the directory is
+      traversed and each colliding child file is evaluated individually against the rule.
     """
     if action is ConflictAction.CANCEL:
         return ResolvedConflictEffect.CANCEL
@@ -117,8 +124,8 @@ def evaluate_conflict_policy(
     if info.is_same_file:
         return ResolvedConflictEffect.SKIP
     if info.is_dir:
-        # Merge directory container so every colliding file inside is judged by the rule.
-        return ResolvedConflictEffect.OVERWRITE
+        # Traverse into the directory so every colliding child file is judged by the rule.
+        return ResolvedConflictEffect.MERGE
 
     if action is ConflictAction.OVERWRITE_OLDER:
         return (
@@ -161,6 +168,7 @@ def build_conflict_info(
     *,
     is_dir: bool | None = None,
     remaining_conflicts: int = 0,
+    action: ActionType = ActionType.COPY,
 ) -> ConflictInfo:
     """Build a ``ConflictInfo`` snapshot comparing source and existing destination."""
     resolved_is_dir = source.is_dir() if is_dir is None else is_dir
@@ -183,6 +191,7 @@ def build_conflict_info(
         destination_mtime=dst_mtime,
         remaining_conflicts=max(0, remaining_conflicts),
         is_same_file=same_file,
+        action=action,
     )
 
 

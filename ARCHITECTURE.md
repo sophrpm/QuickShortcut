@@ -36,9 +36,10 @@ La auditoría inicial del proyecto (`84/84` pruebas base) identificó nueve arch
 | `src/core/hotkey_manager.py` | 582 | Dividido en `src/shared/hotkeys/` (`parser.py`, `manager.py`). |
 
 ### Evolución Aplicada en `v1.1.2`
-* **Resolución comparativa avanzada de conflictos en Copiar (`src/features/copiar/`):** Se separó el motor puro de políticas (`conflicts.py`: `ConflictAction`, `ResolvedConflictEffect`, `ConflictInfo`, `ConflictDecision`, `evaluate_conflict_policy`, `build_conflict_info`) del diálogo modal comparativo Qt 6 en español (`ui/conflict_dialog.py`: `FileConflictDialog`), con vista previa/ícono nativo de origen y destino, comparación de fecha (`Más reciente` / `Más antiguo` / `Misma fecha`) y tamaño (`Mismo tamaño` / `Más pequeño` / `Más grande`), 5 mosaicos de acción rápida (**Sobrescribir**, **Sobrescribir todos**, **Omitir**, **Omitir todos**, **Conservar ambos**) y 6 reglas de lote (**Sobrescribir todos los más antiguos**, **Reemplazar todos los más pequeños**, **Reemplazar si el tamaño es diferente**, **Renombrar todos los archivos copiados**, **Renombrar todos los archivos de destino** y **Renombrar todos los destinos más antiguos**). El renombrado de destinos existentes (`pre_renames`) se ejecuta en fase de escritura (`worker.py`) para garantizar cero mutaciones en disco si el usuario cancela o falta espacio.
+* **Resolución comparativa avanzada de conflictos en Copiar y Mover (`src/features/copiar/` + `src/features/mover/`):** Se separó el motor puro de políticas (`conflicts.py`: `ConflictAction`, `ResolvedConflictEffect` con `OVERWRITE` vs `MERGE`, `ConflictInfo` con `action`, `ConflictDecision`, `evaluate_conflict_policy`, `build_conflict_info`) del diálogo modal comparativo Qt 6 en español (`ui/conflict_dialog.py`: `FileConflictDialog`), activo tanto al **Copiar** como al **Mover** (manteniendo `RENAME` por defecto cuando se invoca la API sin resolver interactivo). Muestra vista previa/ícono nativo de origen y destino, comparación de fecha (`Más reciente` / `Más antiguo` / `Misma fecha`) y tamaño (`Mismo tamaño` / `Más pequeño` / `Más grande`), 5 mosaicos de acción rápida siempre coherentes para archivos y carpetas (**Sobrescribir**, **Sobrescribir todos**, **Omitir**, **Omitir todos**, **Conservar ambos**) y 6 reglas de lote (**Sobrescribir todos los más antiguos**, **Reemplazar todos los más pequeños**, **Reemplazar si el tamaño es diferente**, **Renombrar todos los archivos copiados / elementos movidos**, **Renombrar todos los archivos de destino** y **Renombrar todos los destinos más antiguos**).
+* **Reemplazo completo de carpetas con respaldo atómico y semántica alineada a Windows Explorer:** Al elegir **Sobrescribir** / **Sobrescribir todos** sobre una carpeta con el mismo nombre (en Copiar o Mover), el destino existente se respalda atómicamente en un nombre temporal hermano (`stage_existing_dir_for_replace`), se escribe o mueve en O(1) la nueva carpeta y solo tras éxito total se elimina el respaldo antiguo (`remove_tree_robust`), garantizando **cero contenido antiguo residual** y **rollback transaccional** si el usuario cancela o ocurre un error (además de guardias contra auto-sobrescritura y ancestro/descendiente). Las 4 reglas condicionales por archivo (`OVERWRITE_OLDER`, `REPLACE_SMALLER`, `REPLACE_SIZE_DIFF`, `RENAME_OLDER_TARGET`) usan `ResolvedConflictEffect.MERGE` para evaluar archivo por archivo y, al **Mover**, conservan intactos en origen los archivos omitidos (comportamiento de Windows File Explorer). El renombrado de destinos existentes (`pre_renames`) también se ejecuta en fase de escritura con rollback si falla.
 * **Fuente única de versión (`src.__version__`) hasta la interfaz:** `QApplication.setApplicationVersion`, `MainWindow` (título y subtítulo de barra lateral `_brand_sub`), `SyncerWindow`, `FileConflictDialog`, `TrayIconManager` y `src/core/legal_texts.py` leen dinámicamente `src.__version__` (`1.1.2`), eliminando cadenas de versión fijas en la UI.
-* **Endurecimiento de compilación `.exe` y pruebas de integridad (`102/102`):** Se añadieron auditoría AST de nombres indefinidos en todo `src/` (`test_zero_undefined_names_across_src`), pruebas de instanciación real de todas las ventanas/diálogos Qt 6 (`test_all_qt_windows_and_dialogs_instantiate_cleanly`), pruebas de todas las reglas de conflicto y guardia defensiva de directorios en `src/utils/logger.py`.
+* **Endurecimiento de compilación `.exe` y pruebas de integridad (`106/106`):** Se añadieron auditoría AST de nombres indefinidos en todo `src/` (`test_zero_undefined_names_across_src`), pruebas de instanciación real de todas las ventanas/diálogos Qt 6 (`test_all_qt_windows_and_dialogs_instantiate_cleanly`), pruebas de reemplazo completo de directorios (incluyendo carpetas vacías, rollback en cancelación, archivos ocultos/solo lectura y conflictos de Mover en mismo y distinto volumen) y guardia defensiva de directorios en `src/utils/logger.py`.
 
 ### Principios de Diseño Adoptados
 1. **Arquitectura por Carpetas de Función (Vertical Slices):** Cada capacidad de usuario vive en su propia carpeta bajo `src/features/<funcion>/`.
@@ -88,22 +89,22 @@ quick_move_app/
 │   ├── features/                    # Vertical Slices — Una Carpeta por Funcionalidad
 │   │   ├── __init__.py
 │   │   │
-│   │   ├── mover/                   # FUNCIÓN: Mover archivos/carpetas + Deshacer
+│   │   ├── mover/                   # FUNCIÓN: Mover archivos/carpetas + Conflictos + Deshacer
 │   │   │   ├── __init__.py
-│   │   │   ├── service.py           # MoveService, execute_move, undo_move_batch
-│   │   │   └── worker.py            # execute_same_device_move (O(1) MFT), execute_cross_device_move
+│   │   │   ├── service.py           # MoveService, execute_move (con conflict_resolver), undo_move_batch
+│   │   │   └── worker.py            # execute_same_device_move (O(1) MFT + replace/pre_renames), execute_cross_device_move (preserva omitidos)
 │   │   │
 │   │   ├── copiar/                  # FUNCIÓN: Copiar archivos/carpetas + Resolución comparativa de conflictos
 │   │   │   ├── __init__.py
-│   │   │   ├── conflicts.py         # ConflictAction (9 acciones/reglas), ResolvedConflictEffect, evaluate_conflict_policy
-│   │   │   ├── models.py            # TransferProgress, PlannedTransferItem (con pre_renames), TransferReport
-│   │   │   ├── planner.py           # fast_scan_tree, resolve_collision, plan_transfer_batch (evaluación de políticas)
-│   │   │   ├── worker.py            # execute_copy_item (pre_renames diferidos + delegación a shared.io_engine)
+│   │   │   ├── conflicts.py         # ConflictAction (9 acciones/reglas), ResolvedConflictEffect (OVERWRITE vs MERGE), evaluate_conflict_policy
+│   │   │   ├── models.py            # TransferProgress, PlannedTransferItem (pre_renames, replace_existing_dir, merge_existing_dir), TransferReport
+│   │   │   ├── planner.py           # fast_scan_tree, resolve_collision, plan_transfer_batch (evaluación de políticas y guardias)
+│   │   │   ├── worker.py            # execute_copy_item (staging atómico + rollback + pre_renames + delegación a shared.io_engine)
 │   │   │   ├── service.py           # CopyService, execute_copy, execute_transfer
 │   │   │   └── ui/
 │   │   │       ├── __init__.py
 │   │   │       ├── conflict_media.py   # Miniaturas, íconos vectoriales y formato español de fechas/tamaños
-│   │   │       └── conflict_dialog.py  # FileConflictDialog (comparación + 5 mosaicos + 6 reglas en lote en español)
+│   │   │       └── conflict_dialog.py  # FileConflictDialog (Sobrescribir/Sobrescribir todos + 6 reglas en lote para Copiar/Mover)
 │   │   │
 │   │   ├── carpetas/                # FUNCIÓN: Crear carpetas simples o anidadas
 │   │   │   ├── __init__.py
@@ -208,7 +209,7 @@ quick_move_app/
 │       ├── __init__.py
 │       └── logger.py                # Logging rotativo (%APPDATA%\QuickShortcut\logs\app.log)
 │
-└── tests/                           # 102 pruebas unitarias, AST y smoke Qt 6
+└── tests/                           # 106 pruebas unitarias, AST y smoke Qt 6
     ├── test_file_ops.py             # Transferencias, colisiones, hotkeys, sistema, storage, carpetas
     ├── test_explorer_bridge.py      # COM, Everything ListView, portapapeles seguro, UIPI/admin
     ├── test_sync_engine.py          # Escaneo Win32, filtros FFS, bidireccional DB, versionado, watcher
@@ -268,10 +269,10 @@ sequenceDiagram
     Disp->>Exp: get_active_selection()
     Exp-->>Disp: Rutas seleccionadas (COM / ListView / CF_HDROP)
     Disp->>Copy: execute_transfer(..., conflict_resolver=host.request_conflict_decision_sync)
-    alt Existe archivo/carpeta con el mismo nombre (Copiar)
+    alt Existe archivo/carpeta con el mismo nombre (Copiar o Mover)
         Copy->>App: conflict_resolver(ConflictInfo)
         App->>UI: UiSignalBridge.conflict_requested (QueuedConnection)
-        UI->>UI: FileConflictDialog (5 mosaicos + 6 reglas comparativas en lote)
+        UI->>UI: FileConflictDialog (Sobrescribir / Omitir / Conservar ambos + 6 reglas en lote)
         UI-->>App: ConflictDecision (libera threading.Event)
         App-->>Copy: ConflictDecision -> evaluate_conflict_policy()
     end
@@ -295,7 +296,7 @@ Diseñado siguiendo las guías oficiales de Microsoft Learn Win32 (`CreateFileW`
 
 | Escenario | Estrategia Aplicada | Motivo de Rendimiento |
 |---|---|---|
-| **Mover en el mismo volumen** | `MoveFileExW` / `shutil.move` (renombrado MFT) | Operación **O(1)** instantánea sin leer ni escribir datos. |
+| **Mover en el mismo volumen** | `MoveFileExW` / `shutil.move` (renombrado MFT, incluso con `OVERWRITE` y `RENAME_TARGET` vía staging atómico) | Operación **O(1)** instantánea sin leer ni escribir datos; los atributos `READONLY\|HIDDEN\|SYSTEM` solo se limpian en el fallback `ERROR_ACCESS_DENIED` (cero overhead en ruta normal). |
 | **Archivos pequeños (`< 4 MB`)** | `kernel32.CopyFileW` sin callback Python en lotes paralelos de 32 elementos (`SMALL_WORKER_CHUNK_SIZE = 32`) | Cero adquisiciones del GIL por chunk, cero overhead de `Future`, amortiza latencia de apertura/MFT/antivirus en NVMe/SSD. |
 | **Archivos grandes (`>= 4 MB`)** | Pipeline de doble búfer sin caché (`FILE_FLAG_NO_BUFFERING \| FILE_FLAG_SEQUENTIAL_SCAN`) con 2 bloques de **8 MB** alineados a 4 KB (`VirtualAlloc`) + preasignación NTFS (`FileAllocationInfo`) + truncado exacto (`FileEndOfFileInfo`) + `SetFileTime` | Evita llenar/desalojar el *Windows System Cache*, elimina fragmentación NTFS, reduce callbacks de progreso de ~5,000/s a ~38/s a 300 MB/s y limita concurrencia a `<= 2` flujos grandes para evitar *thrashing* del controlador. |
 | **Respaldo automático** | `CopyFileExW(COPY_FILE_NO_BUFFERING)` -> `CopyFileExW(0)` (callback estrangulado cada 2 MB) -> streaming Python de 8 MB (`readinto`/`memoryview`) | Garantiza compatibilidad total con discos virtuales, unidades cifradas, FUSE o recursos de red SMB. |
@@ -327,7 +328,7 @@ Para subir a una nueva versión (p. ej. `v1.1.3`), actualiza:
 * **Cero nombres indefinidos:** `tests/test_high_speed_io.py::TestStaticAndGuiStartupIntegrity::test_zero_undefined_names_across_src` audita por AST todo `src/` (evita `NameError` diferidos en PyInstaller).
 * **Arranque real de GUI y versión probados:** `test_all_qt_windows_and_dialogs_instantiate_cleanly` instancia todas las ventanas/diálogos PySide6 y valida que la versión mostrada coincida con `src.__version__`.
 * **Reglas estáticas:** Definidas en [pyproject.toml](pyproject.toml) (Ruff, Mypy `platform = "win32"`, Pytest), [.editorconfig](.editorconfig) y [QUALITY_RULES.md](QUALITY_RULES.md).
-* **Comandos de verificación (suite actual: `102/102`):**
+* **Comandos de verificación (suite actual: `106/106`):**
   ```powershell
   # 1. Sintaxis completa
   .\.venv\Scripts\python.exe -m compileall -q src tests
