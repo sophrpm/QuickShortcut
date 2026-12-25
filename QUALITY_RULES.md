@@ -59,7 +59,7 @@ Toda vista, tarjeta o diálogo nuevo debe cumplir estas reglas visuales y ergon�
 4. **Popups centrados y selectores de archivos completos**:
    - Todo diálogo modal o ventana emergente **debe** instalar `install_center_on_show(...)` (de `src/ui/components/positioning.py`) para abrir en el centro exacto de la pantalla activa.
    - Usar siempre `show_info_message`, `show_warning_message` y `ask_question_message` en lugar de `QMessageBox.*` estáticos sin centrar.
-   - Usar siempre `pick_directory_dialog` (de `src/ui/components/file_dialogs.py` + `native_file_dialog.py`), que abre el **diálogo nativo predeterminado de Windows 11** centrado (`WH_CBT`) y muestra **tanto carpetas como todos los archivos (`*.*`)** (`IFileSaveDialog` sin `FOS_PICKFOLDERS`), en lugar de `QFileDialog.getExistingDirectory`.
+   - Usar siempre `pick_directory_dialog` (de `src/ui/components/file_dialogs.py` + `native_file_dialog.py`), que abre el **diálogo nativo predeterminado de Windows 11 (`IFileOpenDialog` sin `FOS_PICKFOLDERS` y con `ClientGuid` dedicado)** con ancla Win32 en el monitor activo (evitando `WM_DPICHANGED` entre monitores) y centrado diferido (`WM_APP_CENTER_DIALOG`), muestra **tanto carpetas como todos los archivos (`*.*`)** y permite seleccionar una carpeta con un solo clic mediante `IFileOpenDialog::GetSelectedItems` en `WM_COMMAND/IDOK` (sin exigir abrirla), en lugar de `QFileDialog.getExistingDirectory`.
 
 ---
 
@@ -70,10 +70,11 @@ Todo servicio de copia, movimiento o sincronización debe seguir estas reglas de
 1. **Enlace Win32 único al cargar el módulo (`ctypes.WinDLL`)**:
    - Enlazar `kernel32`, `user32`, `advapi32` y `rstrtmgr` con `argtypes`/`restype` **una sola vez**. Nunca resolver DLLs dentro de bucles por archivo.
    - Usar siempre `ctypes.WinDLL` (libera el GIL automáticamente), jamás `PyDLL`.
-2. **Estrategia híbrida por tamaño de archivo**:
+2. **Estrategia híbrida por tamaño de archivo y respuesta instantánea de atajos**:
+   - **Latencia mínima de atajos:** Ejecutar `Win32HotkeyLoop` con `THREAD_PRIORITY_ABOVE_NORMAL` y prototipos `ctypes` pre-enlazados; despachar acciones al pool persistente pre-calentado `ShortcutWorkerPool` con apartamento COM STA y proxy `Shell.Application` cacheados por hilo (eliminando `CoInitialize` + `Dispatch` por pulsación).
    - **Archivos pequeños (`< 4 MB`)**: `kernel32.CopyFileW` sin callback Python en lotes paralelos (`SMALL_WORKER_CHUNK_SIZE = 32`).
-   - **Archivos grandes (`>= 4 MB`)**: Pipeline de doble búfer sin caché (`FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN`) con 2 búferes de **8 MB** alineados a 4 KB (`VirtualAlloc`), preasignación NTFS (`FileAllocationInfo`), truncado exacto (`FileEndOfFileInfo`), `SetFileTime` y `<= 2` flujos grandes simultáneos.
-   - **Respaldo transparente**: Degrada automáticamente a `CopyFileExW(COPY_FILE_NO_BUFFERING)` -> `CopyFileExW(0)` -> streaming Python de 8 MB en volúmenes virtuales o de red.
+   - **Archivos grandes (`>= 4 MB`)**: Pipeline de doble búfer sin caché (`FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN`) usando el pool reutilizable `_AlignedBufferPool` de bloques `VirtualAlloc` alineados a 4 KB (evita miles de *zero-page faults* por archivo), caché por unidad de alineación de sector, preasignación NTFS (`FileAllocationInfo`), truncado exacto (`FileEndOfFileInfo`), `SetFileTime` y `<= 2` flujos grandes simultáneos.
+   - **Respaldo transparente Windows 11**: Degrada automáticamente a `CopyFile2(COPY_FILE_NO_BUFFERING | COPY_FILE_ENABLE_SPARSE_COPY)` -> `CopyFileExW(COPY_FILE_NO_BUFFERING)` -> `CopyFileExW(0)` -> streaming Python de 8 MB en volúmenes virtuales o de red.
 3. **Control de archivos en uso (`src/shared/io_engine/file_locks.py`)**:
    - Los errores Win32 `ERROR_SHARING_VIOLATION` (32) y `ERROR_LOCK_VIOLATION` (33) deben mapearse a `FileInUseError` (sin caer en copias parciales fantasma al mover en el mismo volumen).
    - Toda operación de transferencia/eliminación interactiva debe ejecutarse con `run_with_lock_retry(...)` para avisar al usuario mediante `FileInUseDialog` (**Reintentar** / **Cancelar**).

@@ -38,10 +38,11 @@ FILE_FLAG_NO_BUFFERING = 0x20000000
 FILE_FLAG_OVERLAPPED = 0x40000000
 FILE_FLAG_WRITE_THROUGH = 0x80000000
 
-# --- CopyFileExW / MoveFileExW flags ---
+# --- CopyFile2 / CopyFileExW / MoveFileExW flags ---
 COPY_FILE_FAIL_IF_EXISTS = 0x00000001
 COPY_FILE_ALLOW_DECRYPTED_DESTINATION = 0x00000008
 COPY_FILE_NO_BUFFERING = 0x00001000
+COPY_FILE_ENABLE_SPARSE_COPY = 0x20000000
 MOVEFILE_REPLACE_EXISTING = 0x00000001
 MOVEFILE_COPY_ALLOWED = 0x00000002
 
@@ -98,6 +99,18 @@ class FILE_END_OF_FILE_INFO(ctypes.Structure):
     """Win32 ``FILE_END_OF_FILE_INFO`` for exact EOF truncation after unbuffered writes."""
 
     _fields_ = [("EndOfFile", ctypes.c_int64)]
+
+
+class COPYFILE2_EXTENDED_PARAMETERS(ctypes.Structure):
+    """Win32 ``COPYFILE2_EXTENDED_PARAMETERS`` for Windows 10/11 ``CopyFile2``."""
+
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("dwCopyFlags", wintypes.DWORD),
+        ("pfCancel", ctypes.POINTER(wintypes.BOOL)),
+        ("pProgressRoutine", ctypes.c_void_p),
+        ("pvCallbackContext", ctypes.c_void_p),
+    ]
 
 
 LPPROGRESS_ROUTINE = ctypes.WINFUNCTYPE(
@@ -212,6 +225,14 @@ def _init_kernel32() -> ctypes.WinDLL | None:
     k32.CopyFileW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.BOOL]
     k32.CopyFileW.restype = wintypes.BOOL
 
+    if hasattr(k32, "CopyFile2"):
+        k32.CopyFile2.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(COPYFILE2_EXTENDED_PARAMETERS),
+        ]
+        k32.CopyFile2.restype = ctypes.c_long
+
     k32.CopyFileExW.argtypes = [
         wintypes.LPCWSTR,
         wintypes.LPCWSTR,
@@ -247,20 +268,27 @@ def _init_kernel32() -> ctypes.WinDLL | None:
 
 
 KERNEL32: ctypes.WinDLL | None = _init_kernel32()
+_SECTOR_ALIGN_CACHE: dict[str, int] = {}
 
 
 def get_sector_alignment(path_str: str) -> int:
-    """Return safe sector alignment (>= 4096 B) for ``FILE_FLAG_NO_BUFFERING`` on ``path_str``."""
+    """Return cached safe sector alignment (>= 4096 B) for ``FILE_FLAG_NO_BUFFERING``."""
     if KERNEL32 is None:
         return DEFAULT_SECTOR_ALIGNMENT
     drive, _ = os.path.splitdrive(os.path.abspath(path_str))
     root = f"{drive}\\" if drive else None
     if not root:
         return DEFAULT_SECTOR_ALIGNMENT
+    cache_key = root.lower()
+    cached = _SECTOR_ALIGN_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     spc = wintypes.DWORD(0)
     bps = wintypes.DWORD(0)
     free_c = wintypes.DWORD(0)
     total_c = wintypes.DWORD(0)
+    alignment = DEFAULT_SECTOR_ALIGNMENT
     if KERNEL32.GetDiskFreeSpaceW(
         root,
         ctypes.byref(spc),
@@ -270,8 +298,9 @@ def get_sector_alignment(path_str: str) -> int:
     ):
         logical = int(bps.value)
         if logical >= DEFAULT_SECTOR_ALIGNMENT and (logical & (logical - 1)) == 0:
-            return logical
-    return DEFAULT_SECTOR_ALIGNMENT
+            alignment = logical
+    _SECTOR_ALIGN_CACHE[cache_key] = alignment
+    return alignment
 
 
 def clear_readonly_attribute(path_lp: str) -> None:

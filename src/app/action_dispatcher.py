@@ -184,9 +184,17 @@ class ActionDispatcher:
             return
 
         if selected_paths is None:
+            logger.info(
+                "Ignored file hotkey %s: foreground window is not a recognized file explorer.",
+                shortcut.hotkey,
+            )
             return
 
         if not selected_paths:
+            logger.info(
+                "File hotkey %s triggered on active explorer, but no items were reported selected.",
+                shortcut.hotkey,
+            )
             self._host.notify_safe(
                 APP_NAME,
                 "No hay archivos o carpetas seleccionados en el explorador activo.",

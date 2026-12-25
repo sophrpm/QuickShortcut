@@ -136,6 +136,7 @@ class AnimatedToggleSwitch(QAbstractButton):
         if animate:
             self._animate_to(target)
         else:
+            self._anim.stop()
             self._offset = target
             self.update()
 

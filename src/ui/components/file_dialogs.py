@@ -66,7 +66,7 @@ def pick_directory_dialog(
         except Exception as exc:  # noqa: BLE001
             logger.warning("Native Windows 11 folder dialog failed, falling back to Qt: %s", exc)
 
-    with center_native_win32_dialog(topmost=topmost):
+    with center_native_win32_dialog(topmost=topmost, owner_hwnd=_owner_hwnd_for(parent)):
         selected = QFileDialog.getExistingDirectory(parent, title, start_dir)
     return str(Path(selected)) if selected else None
 
@@ -83,7 +83,7 @@ def pick_open_file_dialog(
     """Open the native Windows 11 Open File dialog centered on the active monitor."""
     del palette, is_dark
     start_dir = _resolve_start_dir(initial_dir)
-    with center_native_win32_dialog(topmost=parent is None):
+    with center_native_win32_dialog(topmost=parent is None, owner_hwnd=_owner_hwnd_for(parent)):
         selected, _ = QFileDialog.getOpenFileName(parent, title, start_dir, name_filter)
     return str(Path(selected)) if selected else None
 
@@ -101,7 +101,7 @@ def pick_save_file_dialog(
     del palette, is_dark
     raw = str(initial_path).strip()
     start_target = raw if raw else str(Path.home())
-    with center_native_win32_dialog(topmost=parent is None):
+    with center_native_win32_dialog(topmost=parent is None, owner_hwnd=_owner_hwnd_for(parent)):
         selected, _ = QFileDialog.getSaveFileName(parent, title, start_target, name_filter)
     return str(Path(selected)) if selected else None
 

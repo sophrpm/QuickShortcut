@@ -17,6 +17,7 @@ from src.ui.components.file_dialogs import (
 from src.ui.components.native_file_dialog import (
     center_native_win32_dialog,
     compute_native_folder_dialog_options,
+    resolve_ok_button_directory,
     resolve_picked_directory,
 )
 from src.ui.components.positioning import (
@@ -44,6 +45,7 @@ __all__ = [
     "pick_directory_dialog",
     "pick_open_file_dialog",
     "pick_save_file_dialog",
+    "resolve_ok_button_directory",
     "resolve_picked_directory",
     "show_info_message",
     "show_warning_message",

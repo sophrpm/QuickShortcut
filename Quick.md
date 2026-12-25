@@ -22,10 +22,11 @@ quick_move_app/
 │   ├── __init__.py                          # Fuente única de versión (__version__ = "1.2.0")
 │   ├── main.py                              # Entrypoint ligero (logging, AppUserModelID, QApplication, mutex)
 │   ├── app/
-│   │   ├── application.py                   # QuickMoveApplication (incluye start_in_tray y lock prompts)
+│   │   ├── application.py                   # QuickMoveApplication (incluye start_in_tray, Siempre Admin 64-bit y lock prompts)
+│   │   ├── worker_pool.py                   # ShortcutWorkerPool (hilos STA persistentes pre-calentados para baja latencia)
 │   │   ├── action_dispatcher.py             # ActionDispatcher (delega a features/* con conflict_resolver + lock_resolver)
 │   │   ├── signal_bridge.py                 # UiSignalBridge (QueuedConnection worker -> Qt main thread)
-│   │   └── instance_guard.py                # Mutex único y Shell AppUserModelID
+│   │   └── instance_guard.py                # Mutex único 64-bit seguro y Shell AppUserModelID
 │   ├── config/
 │   │   ├── models.py                        # ActionType, ActionCategory, ThemeMode, AppSettings (start_in_tray), Shortcut, ActivityEntry
 │   │   └── storage.py                       # Lectura/escritura atómica JSON, respaldo .bak, export/import
@@ -75,10 +76,10 @@ quick_move_app/
 
 La aplicación sigue una arquitectura unidireccional estricta:
 1. **Hilo de GUI (Main Thread):** Qt 6 (`QApplication`) vive exclusivamente en el hilo principal. Toda comunicación desde `HotkeyManager` o hilos de trabajo se despacha mediante `UiSignalBridge` (`Qt.ConnectionType.QueuedConnection`).
-2. **Hilo de Atajos Globales (`Win32HotkeyLoop`, daemon):** Bucle bloqueante `user32.GetMessageW` con 0% CPU en reposo.
+2. **Hilo de Atajos Globales (`Win32HotkeyLoop`, daemon, `THREAD_PRIORITY_ABOVE_NORMAL`):** Bucle bloqueante `user32.GetMessageW` con 0% CPU en reposo y prototipos `ctypes` pre-enlazados.
 3. **Bandeja del Sistema nativa (`QSystemTrayIcon`):** Vive directamente en el bucle principal Qt 6 y soporta arranque directo en bandeja (`AppSettings.start_in_tray` o `--tray`/`--minimized`).
-4. **Hilos de Trabajo (`ShortcutWorker-*`, daemon):** Ejecutan lógica de `features/*` y `shared/*` sin congelar la interfaz, pidiendo decisiones al hilo Qt mediante `threading.Event` serializados por `_confirm_lock`.
-5. **Popups y selectores centrados:** Toda ventana emergente y `QMessageBox` se posiciona en el centro del monitor activo (`positioning.py`) y todos los selectores de carpetas (`file_dialogs.py`) muestran tanto carpetas como todos los archivos.
+4. **Pool Persistente de Hilos STA (`ShortcutWorkerPool`, daemon):** Hilos pre-calentados con apartamento COM STA y proxy `Shell.Application` cacheados que despachan atajos con latencia mínima (y desbordan a hilos adicionales si hay varias transferencias simultáneas).
+5. **Popups centrados y selector nativo Windows 11:** Toda ventana emergente y `QMessageBox` se posiciona en el centro del monitor activo (`positioning.py`), y todos los selectores de carpetas (`file_dialogs.py` + `native_file_dialog.py`) abren el diálogo nativo de Windows 11 mostrando carpetas y todos los archivos, permitiendo seleccionar una carpeta con un solo clic sin necesidad de abrirla.
 
 ---
 

@@ -879,10 +879,15 @@ class MainWindow(QMainWindow):
         self._admin_title.setStyleSheet(
             f"font-size: 8.8pt; font-weight: 600; color: {p['fg']};"
         )
-        if is_admin:
+        if is_admin and self._settings.always_run_as_admin:
             self._admin_sub.setText("   Ejecutando como Admin")
             self._admin_sub.setStyleSheet(
                 f"font-size: 7.8pt; font-weight: 600; color: {p['status_active']};"
+            )
+        elif is_admin:
+            self._admin_sub.setText("   Admin (solo esta sesión)")
+            self._admin_sub.setStyleSheet(
+                f"font-size: 7.8pt; font-weight: 500; color: {p['muted']};"
             )
         else:
             self._admin_sub.setText("   Modo estándar")

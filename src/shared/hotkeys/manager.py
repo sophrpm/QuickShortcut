@@ -24,8 +24,9 @@ WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 WM_APP_SYNC = 0x8001
 
-# Win32 error codes
+# Win32 error codes & thread scheduling priority
 ERROR_HOTKEY_ALREADY_REGISTERED = 1409
+THREAD_PRIORITY_ABOVE_NORMAL = 1
 
 
 @dataclass(slots=True)
@@ -49,6 +50,7 @@ class HotkeyManager:
         self._on_trigger = on_trigger
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._bind_win32_prototypes()
 
         self._thread: threading.Thread | None = None
         self._win_thread_id: int | None = None
@@ -60,6 +62,48 @@ class HotkeyManager:
         self._shortcuts: list[Shortcut] = []
         self._paused = False
         self._lock = threading.Lock()
+
+    def _bind_win32_prototypes(self) -> None:
+        """Bind Win32 prototypes once so the hotkey loop runs with minimal ctypes overhead."""
+        u32 = self._user32
+        k32 = self._kernel32
+        u32.RegisterHotKey.argtypes = [
+            wintypes.HWND,
+            ctypes.c_int,
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        u32.RegisterHotKey.restype = wintypes.BOOL
+        u32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.UnregisterHotKey.restype = wintypes.BOOL
+        u32.GetMessageW.argtypes = [
+            ctypes.POINTER(wintypes.MSG),
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        u32.GetMessageW.restype = wintypes.BOOL
+        u32.PeekMessageW.argtypes = [
+            ctypes.POINTER(wintypes.MSG),
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        u32.PeekMessageW.restype = wintypes.BOOL
+        u32.PostThreadMessageW.argtypes = [
+            wintypes.DWORD,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+        ]
+        u32.PostThreadMessageW.restype = wintypes.BOOL
+        k32.GetCurrentThreadId.argtypes = []
+        k32.GetCurrentThreadId.restype = wintypes.DWORD
+        k32.GetCurrentThread.argtypes = []
+        k32.GetCurrentThread.restype = wintypes.HANDLE
+        k32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+        k32.SetThreadPriority.restype = wintypes.BOOL
 
     @property
     def is_paused(self) -> bool:
@@ -135,11 +179,19 @@ class HotkeyManager:
     def _message_loop(self) -> None:
         """Win32 thread message loop handling ``WM_HOTKEY`` and sync commands."""
         self._win_thread_id = int(self._kernel32.GetCurrentThreadId())
+        # Prioritize hotkey dispatch over heavy background disk I/O (Microsoft Learn best practice).
+        try:
+            self._kernel32.SetThreadPriority(
+                self._kernel32.GetCurrentThread(),
+                THREAD_PRIORITY_ABOVE_NORMAL,
+            )
+        except OSError:
+            pass
 
         msg = wintypes.MSG()
         self._user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
         self._ready_event.set()
-        logger.info("Win32 hotkey message loop started (tid=%d)", self._win_thread_id)
+        logger.info("Win32 hotkey message loop started (tid=%d, priority=ABOVE_NORMAL)", self._win_thread_id)
 
         try:
             while True:

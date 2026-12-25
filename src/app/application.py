@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from src.app.action_dispatcher import ActionDispatcher, build_system_confirmation_detail
 from src.app.signal_bridge import UiSignalBridge
+from src.app.worker_pool import ShortcutWorkerPool
 from src.config.models import ActionType, ActivityEntry, AppSettings, Shortcut, ThemeMode
 from src.config.storage import ShortcutStorage
 from src.features.copiar import (
@@ -76,6 +78,7 @@ class QuickMoveApplication:
         self._state_lock = threading.Lock()
         self._confirm_lock = threading.Lock()
         self._shortcuts: list[Shortcut] = []
+        self._shortcut_by_id: dict[str, Shortcut] = {}
         self._settings = AppSettings()
         self._conflicts: dict[str, str] = {}
         self._history: deque[ActivityEntry] = deque(maxlen=MAX_HISTORY_ITEMS)
@@ -85,6 +88,7 @@ class QuickMoveApplication:
         self._admin_prompt_declined = False
         self._elevation_failure: SystemActionResult | None = None
         self._shutting_down = False
+        self._worker_pool = ShortcutWorkerPool(size=2)
 
         self._bridge = UiSignalBridge()
         self._connect_signal_bridge()
@@ -144,6 +148,7 @@ class QuickMoveApplication:
         load_result = self._storage.load_with_status()
         with self._state_lock:
             self._shortcuts = load_result.shortcuts
+            self._shortcut_by_id = {s.id: s for s in self._shortcuts}
             self._settings = load_result.settings
             self._settings.run_on_startup = is_startup_enabled()
 
@@ -152,13 +157,18 @@ class QuickMoveApplication:
 
         self._refresh_elevated_startup_task()
 
+        self._worker_pool.start()
         self._tray.start()
         self._hotkey_manager.start()
 
+        restarted_elevated = "--elevated-restart" in sys.argv
         start_in_tray = (
-            self._settings.start_in_tray
-            or "--tray" in sys.argv
-            or "--minimized" in sys.argv
+            not restarted_elevated
+            and (
+                self._settings.start_in_tray
+                or "--tray" in sys.argv
+                or "--minimized" in sys.argv
+            )
         )
         if start_in_tray and QSystemTrayIcon.isSystemTrayAvailable():
             self._window.hide()
@@ -274,6 +284,11 @@ class QuickMoveApplication:
             self._hotkey_manager.stop()
         except Exception:  # noqa: BLE001
             logger.exception("Error stopping HotkeyManager.")
+
+        try:
+            self._worker_pool.stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("Error stopping ShortcutWorkerPool.")
 
         try:
             self._tray.stop()
@@ -433,6 +448,10 @@ class QuickMoveApplication:
 
         if run_on_startup:
             set_startup(True, elevated=False)
+        else:
+            # Clean up any leftover elevated startup scheduled task when disabling Always Admin.
+            if is_startup_task_registered():
+                set_startup(False, elevated=False)
         if not self._persist_state(snapshot, settings_copy):
             return
         self._push_ui_state()
@@ -464,6 +483,9 @@ class QuickMoveApplication:
     def _apply_settings(self, updated: AppSettings) -> tuple[bool, str]:
         is_admin = _hook("is_running_as_admin", _default_is_running_as_admin)
         set_startup = _hook("set_startup_enabled", _default_set_startup_enabled)
+        # Preserve live sidebar toggle state so saving Settings never clobbers Always Admin.
+        with self._state_lock:
+            updated.always_run_as_admin = self._settings.always_run_as_admin
         startup_ok, startup_msg = set_startup(
             updated.run_on_startup,
             elevated=updated.always_run_as_admin,
@@ -532,6 +554,12 @@ class QuickMoveApplication:
         is_admin = _hook("is_running_as_admin", _default_is_running_as_admin)
         if is_admin():
             return True
+        # Release global hotkeys & single-instance mutex BEFORE launching the elevated process
+        # so the new elevated instance acquires both cleanly with zero conflict race.
+        try:
+            self._hotkey_manager.stop()
+        except Exception:  # noqa: BLE001
+            logger.exception("Error stopping hotkeys prior to elevation restart.")
         if callable(self._on_release_mutex):
             self._on_release_mutex()
         result = relaunch_as_administrator()
@@ -540,6 +568,11 @@ class QuickMoveApplication:
             return True
         if callable(self._on_reacquire_mutex):
             self._on_reacquire_mutex()
+        try:
+            self._hotkey_manager.start()
+            self._sync_hotkeys(notify_conflicts=False)
+        except Exception:  # noqa: BLE001
+            logger.exception("Error restoring hotkeys after failed elevation.")
         self._window.show_warning(result.title, result.message)
         return False
 
@@ -623,6 +656,7 @@ class QuickMoveApplication:
     def _sync_hotkeys(self, notify_conflicts: bool) -> None:
         with self._state_lock:
             snapshot = list(self._shortcuts)
+            self._shortcut_by_id = {s.id: s for s in snapshot}
 
         conflicts = self._hotkey_manager.sync_shortcuts(snapshot)
         with self._state_lock:
@@ -798,20 +832,13 @@ class QuickMoveApplication:
 
     def _handle_hotkey_trigger(self, shortcut_id: str) -> None:
         with self._state_lock:
-            target = next((s for s in self._shortcuts if s.id == shortcut_id), None)
+            target = self._shortcut_by_id.get(shortcut_id)
+            if target is None:
+                target = next((s for s in self._shortcuts if s.id == shortcut_id), None)
             if target is None or not target.enabled:
                 return
-            shortcut_copy = Shortcut(
-                id=target.id,
-                hotkey=target.hotkey,
-                action=target.action,
-                destination=target.destination,
-                arguments=target.arguments,
-                require_confirmation=target.require_confirmation,
-                enabled=target.enabled,
-                ask_destination=target.ask_destination,
-            )
-            settings_copy = AppSettings.from_dict(self._settings.to_dict())
+            shortcut_copy = replace(target)
+            settings_copy = replace(self._settings)
 
         fg_info = (
             get_foreground_window_info()
@@ -819,13 +846,12 @@ class QuickMoveApplication:
             else None
         )
 
-        worker = threading.Thread(
-            target=self._run_action_worker,
-            args=(shortcut_copy, settings_copy, fg_info),
-            name=f"ShortcutWorker-{shortcut_copy.id[:6]}",
-            daemon=True,
+        self._worker_pool.submit(
+            self._run_action_worker,
+            shortcut_copy,
+            settings_copy,
+            fg_info,
         )
-        worker.start()
 
     def _open_syncer_on_ui_thread(self, hotkey: str) -> None:
         def _on_completed(summary: str, success: bool) -> None:

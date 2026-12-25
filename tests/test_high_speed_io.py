@@ -1005,22 +1005,37 @@ class TestV120FeaturesAndFileLockControl(unittest.TestCase):
 
     def test_directory_picker_uses_native_win11_dialog_showing_all_files_and_centering(self) -> None:
         from src.ui.components.native_file_dialog import (
+            CLSID_FILE_OPEN_DIALOG,
+            FOLDER_DIALOG_CLIENT_GUID,
             FOLDER_SENTINEL_NAME,
             FOS_DONTADDTORECENT,
+            FOS_FILEMUSTEXIST,
             FOS_FORCEFILESYSTEM,
             FOS_NOVALIDATE,
             FOS_OVERWRITEPROMPT,
             FOS_PATHMUSTEXIST,
             FOS_PICKFOLDERS,
+            IID_IFILE_OPEN_DIALOG,
             center_native_win32_dialog,
             compute_native_folder_dialog_options,
+            resolve_ok_button_directory,
             resolve_picked_directory,
         )
 
-        # Verify native Windows 11 IFileSaveDialog flags show ALL files (no FOS_PICKFOLDERS, no overwrite prompt)
-        flags = compute_native_folder_dialog_options(FOS_OVERWRITEPROMPT | FOS_PICKFOLDERS)
+        # Verify native Windows 11 IFileOpenDialog (no Save dialog Hide Folders / Save as type pane)
+        from src.ui.components.native_file_dialog import WM_CLOSE
+
+        self.assertEqual(WM_CLOSE, 0x0010)
+        self.assertEqual(CLSID_FILE_OPEN_DIALOG.upper(), "{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}")
+        self.assertEqual(IID_IFILE_OPEN_DIALOG.upper(), "{D57C7288-D4AD-4768-BE02-9D969532D960}")
+        self.assertTrue(FOLDER_DIALOG_CLIENT_GUID.startswith("{"))
+
+        flags = compute_native_folder_dialog_options(
+            FOS_OVERWRITEPROMPT | FOS_PICKFOLDERS | FOS_FILEMUSTEXIST
+        )
         self.assertEqual(flags & FOS_PICKFOLDERS, 0)
         self.assertEqual(flags & FOS_OVERWRITEPROMPT, 0)
+        self.assertEqual(flags & FOS_FILEMUSTEXIST, 0)
         self.assertTrue(bool(flags & FOS_NOVALIDATE))
         self.assertTrue(bool(flags & FOS_PATHMUSTEXIST))
         self.assertTrue(bool(flags & FOS_DONTADDTORECENT))
@@ -1038,9 +1053,136 @@ class TestV120FeaturesAndFileLockControl(unittest.TestCase):
         # Selecting an existing directory directly resolves to that directory
         self.assertEqual(resolve_picked_directory(str(self.dst_dir)), str(self.dst_dir))
 
-        # WH_CBT centering context manager installs and unhooks cleanly
+        # Single-clicking a subfolder (GetSelectedItems) + clicking "Seleccionar carpeta" selects it
+        sub = self.dst_dir / "ProyectoAlpha"
+        sub.mkdir()
+        self.assertEqual(
+            resolve_ok_button_directory(
+                selected_item_path=None,
+                typed_name=None,
+                current_folder_path=str(self.dst_dir),
+                selected_items=[str(sub)],
+            ),
+            str(sub),
+        )
+        self.assertEqual(
+            resolve_ok_button_directory(
+                selected_item_path=str(sub),
+                typed_name=FOLDER_SENTINEL_NAME,
+                current_folder_path=str(self.dst_dir),
+            ),
+            str(sub),
+        )
+        # Clicking a file in the list + clicking "Seleccionar carpeta" selects the current folder
+        self.assertEqual(
+            resolve_ok_button_directory(
+                selected_item_path=str(sample_file),
+                typed_name=sample_file.name,
+                current_folder_path=str(self.dst_dir),
+                selected_items=[str(sample_file)],
+            ),
+            str(self.dst_dir),
+        )
+        # Typing a relative existing folder name resolves to that subfolder
+        self.assertEqual(
+            resolve_ok_button_directory(
+                selected_item_path=None,
+                typed_name="ProyectoAlpha",
+                current_folder_path=str(self.dst_dir),
+            ),
+            str(sub),
+        )
+
+        # WH_CBT deferred centering context manager installs and unhooks cleanly
         with center_native_win32_dialog(topmost=False):
             pass
+
+    def test_siempre_admin_toggle_64bit_hinstance_and_switch_animation_revert(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from PySide6.QtWidgets import QApplication
+
+        from src import main as app_main
+        from src.features.sistema.elevation import relaunch_as_administrator
+        from src.ui.components import AnimatedToggleSwitch
+
+        # 1) 64-bit HINSTANCE with high bit set (> 32) must count as UAC success
+        fake_shell32 = MagicMock()
+        fake_shell32.ShellExecuteW.return_value = 0x00007FF880001234
+        with patch("ctypes.windll.shell32", fake_shell32):
+            res = relaunch_as_administrator(is_admin_fn=lambda: False)
+        self.assertTrue(res.success)
+
+        # 2) AnimatedToggleSwitch.set_checked_silent(False) stops in-flight animation cleanly
+        qt_app = QApplication.instance() or QApplication([])
+        sw = AnimatedToggleSwitch(checked=False)
+        sw.click()  # Starts animation toward 1.0
+        sw.set_checked_silent(False, animate=False)
+        qt_app.processEvents()
+        self.assertFalse(sw.isChecked())
+        self.assertEqual(sw._offset, 0.0)
+        sw.close()
+
+        # 3) _restart_as_admin stops hotkeys before UAC and restores them if UAC is cancelled
+        fake_app = app_main.QuickMoveApplication.__new__(app_main.QuickMoveApplication)
+        fake_app._hotkey_manager = MagicMock()
+        fake_app._on_release_mutex = MagicMock()
+        fake_app._on_reacquire_mutex = MagicMock()
+        fake_app._sync_hotkeys = MagicMock()
+        fake_app._window = MagicMock()
+        fake_app.shutdown = MagicMock()
+        fail_res = SystemActionResult(success=False, title="Cancelado", message="UAC cancelado")
+        with (
+            patch.object(app_main, "is_running_as_admin", return_value=False),
+            patch("src.app.application.relaunch_as_administrator", return_value=fail_res),
+        ):
+            ok = fake_app._restart_as_admin()
+        self.assertFalse(ok)
+        fake_app._hotkey_manager.stop.assert_called_once()
+        fake_app._on_release_mutex.assert_called_once()
+        fake_app._on_reacquire_mutex.assert_called_once()
+        fake_app._hotkey_manager.start.assert_called_once()
+        fake_app._sync_hotkeys.assert_called_once_with(notify_conflicts=False)
+
+    def test_shortcut_worker_pool_and_io_buffer_pool_reuse(self) -> None:
+        from src.app.worker_pool import ShortcutWorkerPool
+        from src.shared.io_engine.unbuffered_copy import _BUFFER_POOL, _copy_file2_win32
+
+        # 1) Pre-warmed ShortcutWorkerPool executes tasks with low latency and stops cleanly
+        pool = ShortcutWorkerPool(size=2)
+        pool.start()
+        done = threading.Event()
+        received: list[int] = []
+        pool.submit(lambda v: (received.append(v), done.set()), 42)
+        self.assertTrue(done.wait(timeout=3.0))
+        self.assertEqual(received, [42])
+        pool.stop()
+
+        # 2) Reusable VirtualAlloc buffer pool returns the exact same aligned pointer on reuse
+        if os.name == "nt":
+            size = 4096 * 4
+            ptr1 = _BUFFER_POOL.acquire(size)
+            self.assertNotEqual(ptr1, 0)
+            _BUFFER_POOL.release(size, ptr1)
+            ptr2 = _BUFFER_POOL.acquire(size)
+            self.assertEqual(ptr1, ptr2)
+            _BUFFER_POOL.release(size, ptr2)
+
+            # 3) Win11 CopyFile2 path copies cleanly
+            src_f = self.src_dir / "copy2_test.bin"
+            dst_f = self.dst_dir / "copy2_test.bin"
+            src_f.write_bytes(b"WIN11_COPYFILE2" * 1024)
+            ok = _copy_file2_win32(
+                str(src_f),
+                str(dst_f),
+                fail_if_exists=False,
+                no_buffering=False,
+                cancel_event=None,
+                size_hint=src_f.stat().st_size,
+                on_bytes=None,
+            )
+            self.assertTrue(ok)
+            self.assertEqual(dst_f.read_bytes(), src_f.read_bytes())
 
     def test_file_in_use_retry_and_cancel_for_move_copy_and_syncer(self) -> None:
         if os.name != "nt":

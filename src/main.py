@@ -40,7 +40,11 @@ def main() -> int:
     qt_app.setQuitOnLastWindowClosed(False)
     qt_app.setWindowIcon(load_tray_qicon())
 
-    mutex_handle = acquire_single_instance_mutex()
+    restarting_elevated = "--elevated-restart" in sys.argv
+    mutex_handle = acquire_single_instance_mutex(
+        retries=25 if restarting_elevated else 1,
+        delay_sec=0.1 if restarting_elevated else 0.0,
+    )
     if mutex_handle is None:
         show_info_message(
             None,

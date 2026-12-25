@@ -412,6 +412,65 @@ class TestExplorerBridgeFlows(unittest.TestCase):
             self.assertEqual(result, [r"C:\fresh.txt"])
             mock_restore.assert_called_once_with(snapshot)
 
+    def test_active_tab_hwnd_prefers_visible_tab_over_hidden_background_tabs(self) -> None:
+        # Windows 11 multi-tab File Explorer keeps inactive tabs as hidden ShellTabWindowClass children.
+        seq_children = iter([1001, 2002, 3003, 0])
+        visible_map = {1001: False, 2002: True, 3003: False}
+        with (
+            patch.object(eb.win32gui, "FindWindowEx", side_effect=lambda *_a: next(seq_children, 0)),
+            patch.object(eb.win32gui, "IsWindowVisible", side_effect=lambda h: visible_map.get(h, False)),
+        ):
+            active_tab = ExplorerBridge._get_active_tab_hwnd(9000, thread_id=0)
+            self.assertEqual(active_tab, 2002)
+
+    def test_native_explorer_recovers_via_safe_clipboard_when_com_selection_empty(self) -> None:
+        fake_window = MagicMock()
+        fake_window.HWND = 7000
+        fake_windows = MagicMock()
+        fake_windows.Count = 1
+        fake_windows.Item.return_value = fake_window
+        fake_shell = MagicMock()
+        fake_shell.Windows.return_value = fake_windows
+
+        with (
+            patch.object(self.bridge, "_get_active_tab_hwnd", return_value=None),
+            patch.object(eb, "_get_or_create_thread_shell_app", return_value=fake_shell),
+            patch.object(self.bridge, "_extract_selected_paths", return_value=[]),
+            patch.object(eb, "_is_text_input_focused", return_value=False),
+            patch.object(
+                self.bridge,
+                "_extract_via_safe_clipboard",
+                return_value=[r"C:\Users\sophi\QuickShortcut-Setup-1.2.0.exe"],
+            ) as mock_clip,
+        ):
+            recovered = self.bridge._get_native_explorer_selection(
+                7000, thread_id=1234, allow_clipboard_fallback=True
+            )
+            self.assertEqual(recovered, [r"C:\Users\sophi\QuickShortcut-Setup-1.2.0.exe"])
+            mock_clip.assert_called_once_with(allow_text_paths=False)
+
+    def test_native_explorer_skips_clipboard_recovery_when_text_input_focused(self) -> None:
+        fake_window = MagicMock()
+        fake_window.HWND = 7000
+        fake_windows = MagicMock()
+        fake_windows.Count = 1
+        fake_windows.Item.return_value = fake_window
+        fake_shell = MagicMock()
+        fake_shell.Windows.return_value = fake_windows
+
+        with (
+            patch.object(self.bridge, "_get_active_tab_hwnd", return_value=None),
+            patch.object(eb, "_get_or_create_thread_shell_app", return_value=fake_shell),
+            patch.object(self.bridge, "_extract_selected_paths", return_value=[]),
+            patch.object(eb, "_is_text_input_focused", return_value=True),
+            patch.object(self.bridge, "_extract_via_safe_clipboard") as mock_clip,
+        ):
+            result = self.bridge._get_native_explorer_selection(
+                7000, thread_id=1234, allow_clipboard_fallback=True
+            )
+            self.assertEqual(result, [])
+            mock_clip.assert_not_called()
+
 
 class TestSettingsAndElevationHelpers(unittest.TestCase):
     """Verify universal_explorer_support setting persistence and UAC helper behavior."""

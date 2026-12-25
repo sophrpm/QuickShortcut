@@ -1,9 +1,10 @@
-"""Windows UAC administrator privilege detection and elevated relaunch."""
+"""Windows UAC administrator privilege detection and 64-bit-safe elevated relaunch."""
 
 from __future__ import annotations
 
 import ctypes
 import sys
+from ctypes import wintypes
 from pathlib import Path
 from typing import Callable
 
@@ -12,6 +13,8 @@ from src.utils.logger import get_logger
 
 logger = get_logger("features.sistema.elevation")
 
+ELEVATED_RESTART_FLAG = "--elevated-restart"
+
 
 def is_running_as_admin() -> bool:
     """Return True if the current process has Windows Administrator privileges."""
@@ -19,6 +22,39 @@ def is_running_as_admin() -> bool:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except (AttributeError, OSError):
         return False
+
+
+def _shell_execute_runas(
+    executable: str,
+    parameters: str,
+    working_dir: str,
+) -> int:
+    """Invoke ``ShellExecuteW("runas", ...)`` safely on 64-bit Windows without HINSTANCE truncation."""
+    shell32 = ctypes.windll.shell32
+    fn = shell32.ShellExecuteW
+    # Configure 64-bit-safe signature when calling the real ctypes WinDLL function (not a test mock).
+    if isinstance(fn, ctypes._CFuncPtr):
+        fn.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+        ]
+        fn.restype = ctypes.c_void_p
+
+    raw_ret = fn(
+        None,
+        "runas",
+        executable,
+        parameters,
+        working_dir,
+        1,  # SW_SHOWNORMAL
+    )
+    if raw_ret is None:
+        return 0
+    return int(raw_ret)
 
 
 def relaunch_as_administrator(
@@ -36,30 +72,23 @@ def relaunch_as_administrator(
 
     try:
         if getattr(sys, "frozen", False):
-            executable = str(Path(sys.executable).resolve())
-            parameters = ""
+            executable = str(Path(sys.executable))
+            parameters = ELEVATED_RESTART_FLAG
             working_dir = str(Path(executable).parent)
         else:
-            python_exe = Path(sys.executable).resolve()
+            # Keep sys.executable without .resolve() so symlinked .venv launchers stay in the venv.
+            python_exe = Path(sys.executable)
             pythonw = python_exe.with_name("pythonw.exe")
             launcher = pythonw if pythonw.exists() else python_exe
             # src/features/sistema/elevation.py -> parents[2] == src/
             main_script = Path(__file__).resolve().parents[2] / "main.py"
             executable = str(launcher)
-            parameters = f'"{main_script}"'
+            parameters = f'"{main_script}" {ELEVATED_RESTART_FLAG}'
             working_dir = str(main_script.parents[1])
 
-        ret = int(
-            ctypes.windll.shell32.ShellExecuteW(
-                None,
-                "runas",
-                executable,
-                parameters,
-                working_dir,
-                1,  # SW_SHOWNORMAL
-            )
-        )
-        if ret <= 32:
+        ret = _shell_execute_runas(executable, parameters, working_dir)
+        # Per Microsoft Learn: ShellExecuteW returns a value > 32 on success, or error code 0..32 on failure.
+        if 0 <= ret <= 32:
             if ret == 5:
                 return SystemActionResult(
                     success=False,

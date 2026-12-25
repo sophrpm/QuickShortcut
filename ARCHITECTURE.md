@@ -45,9 +45,15 @@ La auditoría inicial del proyecto (`84/84` pruebas base) dividió nueve archivo
   * Nueva infraestructura transversal en `shared/io_engine/file_locks.py` con `FileInUseError` (subclase retrocompatible de `PermissionError` que preserva `winerror`), consulta local a **Windows Restart Manager (`rstrtmgr.dll`)** (`find_locking_processes`), detección de archivos bloqueados dentro de carpetas (`probe_path_in_use`) y bucle de reintento/cancelación (`run_with_lock_retry` con `FileLockAction.RETRY` / `CANCEL`).
   * Integrado en **Copiar**, **Mover** (mismo y distinto volumen), **Deshacer movimiento** y **Syncer**, despachando por `UiSignalBridge.file_lock_requested` hacia el diálogo modal centrado `FileInUseDialog` con botones **Reintentar** y **Cancelar**.
 * **Inicio minimizado en la bandeja del sistema (`AppSettings.start_in_tray`):** Persistido en `shortcuts_config.json`, configurable desde `SettingsView` y respetado al arrancar en `QuickMoveApplication.run()` (junto con los flags opcionales `--tray` / `--minimized`).
-* **Centrado universal de popups y selector nativo de Windows 11 con visibilidad completa de archivos (`src/ui/components/positioning.py`, `file_dialogs.py` y `native_file_dialog.py`):**
+* **Centrado universal de popups y selector nativo de Windows 11 con visibilidad completa de archivos y selección con un solo clic (`src/ui/components/positioning.py`, `file_dialogs.py` y `native_file_dialog.py`):**
   * `install_center_on_show`, `center_native_win32_dialog` (hook `WH_CBT` por hilo) y wrappers centrados (`show_info_message`, `show_warning_message`, `ask_question_message`) aseguran que todas las ventanas modales, diálogos nativos de Windows 11, conflictos, progreso y alertas abran en el centro exacto del monitor activo.
-  * `pick_directory_dialog` invoca el diálogo nativo de Windows 11 (`CLSID_FileSaveDialog` sin `FOS_PICKFOLDERS` ni `FOS_OVERWRITEPROMPT`, con etiqueta `Seleccionar carpeta` y filtro `*.*`) para mostrar **carpetas y todos los archivos** con Acceso rápido, Galería y búsqueda nativa, centrado en pantalla.
+  * `pick_directory_dialog` invoca el diálogo nativo de Windows 11 (`CLSID_FileSaveDialog` sin `FOS_PICKFOLDERS` ni `FOS_OVERWRITEPROMPT`, con etiqueta `Seleccionar carpeta` y filtro `*.*`) para mostrar **carpetas y todos los archivos** con Acceso rápido, Galería y búsqueda nativa. Mediante `comctl32.SetWindowSubclass` sobre `WM_COMMAND`/`IDOK`, hacer **un solo clic sobre una carpeta** y pulsar **Seleccionar carpeta** la selecciona de inmediato sin exigir abrirla (mientras que doble clic sigue navegando normalmente).
+* **Optimización de latencia de respuesta de atajos y velocidad I/O (`src/app/worker_pool.py`, `src/shared/hotkeys/manager.py`, `src/shared/win32_explorer/bridge.py`, `src/shared/io_engine/`):**
+  * Hilo `Win32HotkeyLoop` con prototipos `ctypes` pre-enlazados y prioridad `THREAD_PRIORITY_ABOVE_NORMAL` para despacho inmediato incluso bajo I/O pesado en segundo plano.
+  * Pool persistente pre-calentado `ShortcutWorkerPool` (`src/app/worker_pool.py`) con apartamento COM STA y proxy `Shell.Application` cacheados por hilo (con auto-refresco si `explorer.exe` reinicia), búsqueda O(1) por `shortcut_id` y copia ligera `dataclasses.replace` sin serialización JSON/dict por pulsación.
+  * Pool reutilizable `_AlignedBufferPool` de bloques `VirtualAlloc` alineados a página (elimina ~4,096 *zero-page faults* del kernel por cada archivo grande), caché por unidad de `get_sector_alignment`, ajuste dinámico de búfer para archivos 4–8 MB y soporte nativo Windows 11 `CopyFile2` (`COPY_FILE_ENABLE_SPARSE_COPY`).
+* **Endurecimiento del toggle *Siempre Admin* (`src/features/sistema/elevation.py`, `src/app/instance_guard.py`, `src/app/application.py`, `src/ui/components/controls.py`):**
+  * Firmas 64-bit seguras en `CreateMutexW`/`CloseHandle` (`wintypes.HANDLE`) y `ShellExecuteW` (`restype = ctypes.c_void_p`), detención ordenada de `HotkeyManager` antes de relanzar elevado con `--elevated-restart` (evita conflictos Win32 `1409` y carreras de mutex), preservación del estado en `_apply_settings` y parada inmediata de la animación en `AnimatedToggleSwitch.set_checked_silent` si se cancela UAC.
 
 ### Principios de Diseño Adoptados
 1. **Arquitectura por Carpetas de Función (Vertical Slices):** Cada capacidad de usuario vive en su propia carpeta bajo `src/features/<funcion>/`.
@@ -88,9 +94,10 @@ quick_move_app/
 │   ├── app/                         # Capa de Orquestación y Composición
 │   │   ├── __init__.py
 │   │   ├── application.py           # QuickMoveApplication (estado, start_in_tray, persistencia, hotkeys, ciclo de vida)
+│   │   ├── worker_pool.py           # ShortcutWorkerPool (pool persistente pre-calentado COM STA para respuesta <5 ms)
 │   │   ├── action_dispatcher.py     # ActionDispatcher + ActionHostProtocol (conflict_resolver + lock_resolver)
 │   │   ├── signal_bridge.py         # UiSignalBridge (incluye conflict_requested y file_lock_requested)
-│   │   └── instance_guard.py        # Mutex global de instancia única y Shell AppUserModelID
+│   │   └── instance_guard.py        # Mutex global 64-bit seguro (con reintento en --elevated-restart) y AppUserModelID
 │   │
 │   ├── config/                      # Modelos de Dominio Globales y Persistencia
 │   │   ├── __init__.py
@@ -193,7 +200,7 @@ quick_move_app/
 │   │   │   ├── controls.py          # BrandOrbWidget (marca geométrica plana), AnimatedToggleSwitch, SidebarNavButton...
 │   │   │   ├── dialogs.py           # ActionConfirmationDialog, CreateFolderDialog (centrados)
 │   │   │   ├── positioning.py       # center_on_screen, install_center_on_show y QMessageBox centrados
-│   │   │   ├── native_file_dialog.py # Diálogo nativo Windows 11 (IFileSaveDialog con *.*) + hook WH_CBT de centrado
+│   │   │   ├── native_file_dialog.py # Diálogo nativo Windows 11 (IFileOpenDialog con *.*, ancla DPI) + centrado diferido WH_CBT
 │   │   │   ├── file_dialogs.py      # pick_directory_dialog, pick_open_file_dialog, pick_save_file_dialog (nativos Win11 centrados)
 │   │   │   └── hotkey_capture.py    # HotkeyCaptureEdit
 │   │   ├── views/
