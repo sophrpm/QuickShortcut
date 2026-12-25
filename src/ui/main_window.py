@@ -16,14 +16,11 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -40,10 +37,15 @@ from src.config.models import (
     Shortcut,
     ThemeMode,
 )
-from src.shared.hotkeys import format_hotkey_display
-from src.features.copiar.conflicts import ConflictDecision, ConflictInfo
-from src.features.copiar.ui import FileConflictDialog
+from src.features.copiar.conflicts import (
+    ConflictDecision,
+    ConflictInfo,
+    FileLockAction,
+    FileLockInfo,
+)
+from src.features.copiar.ui import FileConflictDialog, FileInUseDialog
 from src.features.syncer.ui import SyncerWindow
+from src.shared.hotkeys import format_hotkey_display
 from src.ui import resolve_asset_path
 from src.ui.components import (
     ActionConfirmationDialog,
@@ -52,7 +54,10 @@ from src.ui.components import (
     BrandOrbWidget,
     CreateFolderDialog,
     SidebarNavButton,
-    apply_subtle_shadow,
+    ask_question_message,
+    install_center_on_show,
+    pick_directory_dialog,
+    show_warning_message,
 )
 from src.ui.theme import (
     apply_windows_titlebar_theme,
@@ -169,6 +174,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_theme()
+        install_center_on_show(self, once=True)
 
     def _build_ui(self) -> None:
         """Assemble the two-pane shell: Animated Sidebar + AnimatedStackedWidget."""
@@ -187,19 +193,19 @@ class MainWindow(QMainWindow):
         sb_layout.setContentsMargins(12, 16, 12, 14)
         sb_layout.setSpacing(4)
 
-        # Brand Header: Orb + "QS" / "QuickShortcut v<version>" + Collapse Toggle Button
+        # Brand Header: Minimalist geometric mark + "QuickShortcut" / version + Collapse Toggle
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
 
-        self._brand_orb = BrandOrbWidget(size=34)
+        self._brand_orb = BrandOrbWidget(size=30, accent_color=self._palette["accent"])
         brand_row.addWidget(self._brand_orb)
 
         self._brand_text_wrap = QWidget()
         bt_col = QVBoxLayout(self._brand_text_wrap)
         bt_col.setContentsMargins(0, 0, 0, 0)
         bt_col.setSpacing(0)
-        self._brand_title = QLabel("QS")
-        self._brand_title.setStyleSheet("font-size: 14pt; font-weight: 800;")
+        self._brand_title = QLabel("QuickShortcut")
+        self._brand_title.setStyleSheet("font-size: 10.5pt; font-weight: 600;")
         self._brand_sub = QLabel(f"QuickShortcut v{__version__}")
         self._brand_sub.setStyleSheet(f"font-size: 8pt; color: {self._palette['muted']};")
         bt_col.addWidget(self._brand_title)
@@ -216,10 +222,10 @@ class MainWindow(QMainWindow):
         sb_layout.addLayout(brand_row)
         sb_layout.addSpacing(14)
 
-        # GENERAL Navigation
-        gen_hdr = QLabel("GENERAL")
+        # Navigation groups (quiet section labels)
+        gen_hdr = QLabel("Principal")
         gen_hdr.setStyleSheet(
-            f"font-size: 7.8pt; font-weight: 700; color: {self._palette['muted']}; padding-left: 10px;"
+            f"font-size: 8pt; font-weight: 600; color: {self._palette['dim_fg']}; padding-left: 10px;"
         )
         self._section_headers.append(gen_hdr)
         sb_layout.addWidget(gen_hdr)
@@ -237,12 +243,11 @@ class MainWindow(QMainWindow):
             sb_layout.addWidget(nav_btn)
             self._nav_buttons[key] = nav_btn
 
-        sb_layout.addSpacing(14)
+        sb_layout.addSpacing(12)
 
-        # OTROS Navigation
-        other_hdr = QLabel("OTROS")
+        other_hdr = QLabel("Aplicación")
         other_hdr.setStyleSheet(
-            f"font-size: 7.8pt; font-weight: 700; color: {self._palette['muted']}; padding-left: 10px;"
+            f"font-size: 8pt; font-weight: 600; color: {self._palette['dim_fg']}; padding-left: 10px;"
         )
         self._section_headers.append(other_hdr)
         sb_layout.addWidget(other_hdr)
@@ -362,7 +367,7 @@ class MainWindow(QMainWindow):
         top_row.setSpacing(10)
 
         self._dash_title = QLabel("Dashboard")
-        self._dash_title.setStyleSheet("font-size: 20pt; font-weight: 700;")
+        self._dash_title.setStyleSheet("font-size: 16pt; font-weight: 600;")
         top_row.addWidget(self._dash_title)
 
         self._active_pill = QLabel("0 atajos activos")
@@ -373,14 +378,14 @@ class MainWindow(QMainWindow):
         # Interactive Search Box with native placeholder + clear '×' button
         search_box = QFrame()
         search_box.setObjectName("SearchContainer")
-        search_box.setFixedHeight(38)
+        search_box.setFixedHeight(34)
         search_box.setMinimumWidth(260)
         sb_row = QHBoxLayout(search_box)
-        sb_row.setContentsMargins(10, 0, 8, 0)
+        sb_row.setContentsMargins(10, 0, 6, 0)
         sb_row.setSpacing(6)
 
         self._search_icon_lbl = QLabel()
-        self._search_icon_lbl.setFixedSize(16, 16)
+        self._search_icon_lbl.setFixedSize(15, 15)
         sb_row.addWidget(self._search_icon_lbl)
 
         self._search_input = QLineEdit()
@@ -403,18 +408,18 @@ class MainWindow(QMainWindow):
         # Theme Quick-Toggle Button
         self._theme_btn = QPushButton()
         self._theme_btn.setObjectName("IconBtn")
-        self._theme_btn.setFixedSize(38, 38)
+        self._theme_btn.setFixedSize(34, 34)
         self._theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._theme_btn.setIconSize(QSize(18, 18))
+        self._theme_btn.setIconSize(QSize(16, 16))
         self._theme_btn.clicked.connect(self._toggle_quick_theme)
         top_row.addWidget(self._theme_btn)
 
         # Primary "+ Nuevo atajo" Button
         self._new_btn = QPushButton("Nuevo atajo")
         self._new_btn.setObjectName("PrimaryBtn")
-        self._new_btn.setFixedHeight(38)
+        self._new_btn.setFixedHeight(34)
         self._new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._new_btn.setIconSize(QSize(15, 15))
+        self._new_btn.setIconSize(QSize(14, 14))
         self._new_btn.clicked.connect(self._open_create_dialog)
         top_row.addWidget(self._new_btn)
 
@@ -424,17 +429,17 @@ class MainWindow(QMainWindow):
         self._terms_banner = QFrame()
         self._terms_banner.setObjectName("InfoBanner")
         tb_row = QHBoxLayout(self._terms_banner)
-        tb_row.setContentsMargins(14, 9, 12, 9)
+        tb_row.setContentsMargins(14, 8, 12, 8)
         tb_row.setSpacing(10)
 
         self._banner_lbl = QLabel(
-            "ℹ  Revisa los Términos y Condiciones, permisos legales y advertencias de uso."
+            "Revisa los Términos y Condiciones, permisos legales y advertencias de uso."
         )
         tb_row.addWidget(self._banner_lbl, 1)
 
-        review_btn = QPushButton("Revisar ahora")
-        review_btn.setObjectName("PrimaryBtn")
-        review_btn.setFixedHeight(30)
+        review_btn = QPushButton("Revisar")
+        review_btn.setObjectName("SecondaryBtn")
+        review_btn.setFixedHeight(28)
         review_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         review_btn.clicked.connect(lambda: self._navigate("legal"))
         tb_row.addWidget(review_btn)
@@ -510,7 +515,7 @@ class MainWindow(QMainWindow):
 
         top_row = QHBoxLayout()
         title = QLabel("Historial de actividad")
-        title.setStyleSheet("font-size: 20pt; font-weight: 700;")
+        title.setStyleSheet("font-size: 16pt; font-weight: 600;")
         top_row.addWidget(title)
         top_row.addStretch(1)
 
@@ -555,30 +560,32 @@ class MainWindow(QMainWindow):
         apply_windows_titlebar_theme(self, is_dark)
 
         # Refresh sidebar & icons
+        self._brand_orb.set_accent(p["accent"])
         self._brand_sub.setStyleSheet(f"font-size: 8pt; color: {p['muted']};")
         for hdr in self._section_headers:
             hdr.setStyleSheet(
-                f"font-size: 7.8pt; font-weight: 700; color: {p['muted']}; padding-left: 10px;"
+                f"font-size: 8pt; font-weight: 600; color: {p['dim_fg']}; padding-left: 10px;"
             )
         self._sb_divider.setStyleSheet(f"background-color: {p['border']};")
         for btn in self._nav_buttons.values():
             btn.set_palette(p)
 
         self._refresh_collapse_icon()
-        self._search_icon_lbl.setPixmap(create_vector_icon("search", p["muted"], 15).pixmap(15, 15))
+        self._search_icon_lbl.setPixmap(create_vector_icon("search", p["muted"], 14).pixmap(14, 14))
         self._theme_btn.setIcon(
-            create_vector_icon("sun" if is_dark else "moon", p["fg"], 18)
+            create_vector_icon("sun" if is_dark else "moon", p["fg"], 16)
         )
         self._theme_btn.setToolTip(
             "Cambiar a modo claro" if is_dark else "Cambiar a modo oscuro"
         )
         self._new_btn.setIcon(create_vector_icon("plus", "#FFFFFF", 14))
-        self._undo_dash_btn.setIcon(create_vector_icon("undo", p["fg"], 15))
-        self._undo_hist_btn.setIcon(create_vector_icon("undo", "#FFFFFF", 15))
+        self._undo_dash_btn.setIcon(create_vector_icon("undo", p["fg"], 14))
+        self._undo_hist_btn.setIcon(create_vector_icon("undo", "#FFFFFF", 14))
 
         self._active_pill.setStyleSheet(
             f"background-color: {p['surface_alt']}; color: {p['muted']};"
-            "border-radius: 12px; padding: 4px 12px; font-size: 8.5pt; font-weight: 600;"
+            f"border: 1px solid {p['border']};"
+            "border-radius: 5px; padding: 3px 8px; font-size: 8.5pt; font-weight: 500;"
         )
         self._banner_lbl.setStyleSheet(f"color: {p['info_fg']}; font-size: 9pt;")
         self._global_confirm_sw.set_colors(p["switch_on"], p["switch_off"], p["switch_thumb"])
@@ -753,17 +760,17 @@ class MainWindow(QMainWindow):
         total = len(base_items)
         enabled_count = sum(1 for s in base_items if s.enabled)
 
-        count_lbl = QLabel(f"{enabled_count}/{total} atajos activos")
-        count_lbl.setStyleSheet(f"font-size: 9pt; font-weight: 700; color: {p['fg']};")
+        count_lbl = QLabel(f"{enabled_count}/{total} activos")
+        count_lbl.setStyleSheet(f"font-size: 8.8pt; font-weight: 600; color: {p['muted']};")
         self._summary_container.addWidget(count_lbl)
 
         quick_specs = [
-            (ActionType.MOVE.value, "⇄ {n} de Mover", sum(1 for s in base_items if s.action is ActionType.MOVE)),
-            (ActionType.COPY.value, "❐ {n} de Copiar", sum(1 for s in base_items if s.action is ActionType.COPY)),
-            (ActionType.CREATE_FOLDER.value, "📁 {n} de Crear dir", sum(1 for s in base_items if s.action is ActionType.CREATE_FOLDER)),
-            (ActionType.SYNC_FOLDERS.value, "🔄 {n} de Syncer", sum(1 for s in base_items if s.action is ActionType.SYNC_FOLDERS)),
-            (ActionType.RUN_PROGRAM.value, "▶ {n} de Programa", sum(1 for s in base_items if s.action is ActionType.RUN_PROGRAM)),
-            ("system_group", "⚡ {n} de Sistema", sum(1 for s in base_items if s.action.category is ActionCategory.SYSTEM)),
+            (ActionType.MOVE.value, "{n} Mover", sum(1 for s in base_items if s.action is ActionType.MOVE)),
+            (ActionType.COPY.value, "{n} Copiar", sum(1 for s in base_items if s.action is ActionType.COPY)),
+            (ActionType.CREATE_FOLDER.value, "{n} Crear dir", sum(1 for s in base_items if s.action is ActionType.CREATE_FOLDER)),
+            (ActionType.SYNC_FOLDERS.value, "{n} Syncer", sum(1 for s in base_items if s.action is ActionType.SYNC_FOLDERS)),
+            (ActionType.RUN_PROGRAM.value, "{n} Programa", sum(1 for s in base_items if s.action is ActionType.RUN_PROGRAM)),
+            ("system_group", "{n} Sistema", sum(1 for s in base_items if s.action.category is ActionCategory.SYSTEM)),
         ]
         for key, fmt_text, count in quick_specs:
             if count <= 0:
@@ -782,9 +789,9 @@ class MainWindow(QMainWindow):
             self._summary_container.addWidget(pill)
 
         if self._conflicts:
-            warn_lbl = QLabel(f"⚠ {len(self._conflicts)} conflicto(s)")
+            warn_lbl = QLabel(f"{len(self._conflicts)} conflicto(s)")
             warn_lbl.setStyleSheet(
-                f"color: {p['accent']}; font-size: 8.5pt; font-weight: 700; padding-left: 6px;"
+                f"color: {p.get('warning', p['accent'])}; font-size: 8.5pt; font-weight: 600; padding-left: 6px;"
             )
             self._summary_container.addWidget(warn_lbl)
 
@@ -870,10 +877,10 @@ class MainWindow(QMainWindow):
         shield_color = p["status_active"] if is_admin else p["muted"]
         self._admin_icon_lbl.setPixmap(create_vector_icon("shield", shield_color, 15).pixmap(15, 15))
         self._admin_title.setStyleSheet(
-            f"font-size: 8.8pt; font-weight: 700; color: {p['fg']};"
+            f"font-size: 8.8pt; font-weight: 600; color: {p['fg']};"
         )
         if is_admin:
-            self._admin_sub.setText("   Ejecutando como Admin ✓")
+            self._admin_sub.setText("   Ejecutando como Admin")
             self._admin_sub.setStyleSheet(
                 f"font-size: 7.8pt; font-weight: 600; color: {p['status_active']};"
             )
@@ -990,7 +997,7 @@ class MainWindow(QMainWindow):
             self._syncer_window = None
 
     def show_warning(self, title: str, message: str) -> None:
-        QMessageBox.warning(self, title, message)
+        show_warning_message(self if self.isVisible() else None, title, message)
 
     def ask_action_confirmation(
         self,
@@ -1004,35 +1011,43 @@ class MainWindow(QMainWindow):
             detail_message=detail_message,
             palette=self._palette,
             is_dark=self._effective_theme == "dark",
-            parent=self,
+            parent=self if self.isVisible() else None,
         )
         dialog.exec()
         return dialog.confirmed
 
     def ask_file_conflict(self, conflict: ConflictInfo) -> ConflictDecision:
-        """Display the file-system conflict modal (Overwrite / Rename / Skip / Cancel)."""
+        """Display the centered file-system conflict modal (Overwrite / Rename / Skip / Cancel)."""
         dialog = FileConflictDialog(
             conflict=conflict,
             palette=self._palette,
             is_dark=self._effective_theme == "dark",
-            parent=self,
+            parent=self if self.isVisible() else None,
+        )
+        dialog.exec()
+        return dialog.decision
+
+    def ask_file_in_use(self, lock_info: FileLockInfo) -> FileLockAction:
+        """Display the centered file-in-use modal with Retry and Cancel actions."""
+        dialog = FileInUseDialog(
+            lock_info=lock_info,
+            palette=self._palette,
+            is_dark=self._effective_theme == "dark",
+            parent=self if self.isVisible() else None,
         )
         dialog.exec()
         return dialog.decision
 
     def pick_destination_folder(self, title: str, initial_dir: str = "") -> str | None:
-        """Open the native Windows File Explorer folder picker cleanly in the foreground."""
-        start_dir = (
-            initial_dir
-            if initial_dir and Path(initial_dir).exists()
-            else str(Path.home())
+        """Open a centered File Explorer directory picker that shows both folders and all files."""
+        return pick_directory_dialog(
+            parent=None,
+            title=title,
+            initial_dir=initial_dir,
+            palette=self._palette,
+            is_dark=self._effective_theme == "dark",
+            topmost=True,
         )
-        helper = QWidget()
-        helper.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        helper.setWindowFlag(Qt.WindowType.Tool, True)
-        selected = QFileDialog.getExistingDirectory(helper, title, start_dir)
-        helper.deleteLater()
-        return str(Path(selected)) if selected else None
 
     def prompt_create_folder(self, parent_dir: str) -> tuple[str, bool] | None:
         """Open the topmost new-folder prompt and return ``(folder_name, open_after)``."""
@@ -1096,14 +1111,12 @@ class MainWindow(QMainWindow):
 
     def _confirm_delete(self, shortcut: Shortcut) -> None:
         display = format_hotkey_display(shortcut.hotkey)
-        reply = QMessageBox.question(
+        if ask_question_message(
             self,
             "Eliminar atajo",
             f"¿Deseas eliminar el atajo {display} ({shortcut.action.display_label})?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+            default_yes=False,
+        ):
             self._on_delete(shortcut.id)
 
     @staticmethod

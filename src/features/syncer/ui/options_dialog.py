@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -18,7 +17,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -40,6 +38,11 @@ from src.features.syncer.models import (
     VersioningNaming,
 )
 from src.features.syncer.ui.manual_html import _build_manual_html
+from src.ui.components import (
+    install_center_on_show,
+    pick_directory_dialog,
+    show_warning_message,
+)
 from src.ui.theme import apply_windows_titlebar_theme, build_stylesheet
 
 class _SyncOptionsDialog(QDialog):
@@ -413,6 +416,7 @@ class _SyncOptionsDialog(QDialog):
         self._nav.setCurrentRow(clamped_tab)
         self._refresh_visibility()
         apply_windows_titlebar_theme(self, is_dark)
+        install_center_on_show(self)
 
     @property
     def result_options(self) -> SyncOptions:
@@ -432,8 +436,10 @@ class _SyncOptionsDialog(QDialog):
         self._ver_box.setVisible(self._del_combo.currentData() == DeletionMode.VERSIONING.value)
 
     def _browse_versioning(self) -> None:
-        picked = QFileDialog.getExistingDirectory(
-            self, "Seleccionar carpeta de versionado", str(Path.home())
+        picked = pick_directory_dialog(
+            self,
+            "Seleccionar carpeta de versionado",
+            self._ver_dir_edit.text().strip() or str(Path.home()),
         )
         if picked:
             self._ver_dir_edit.setText(str(Path(picked)))
@@ -443,7 +449,7 @@ class _SyncOptionsDialog(QDialog):
         ver_dir = self._ver_dir_edit.text().strip()
         if del_mode is DeletionMode.VERSIONING and not ver_dir:
             self._nav.setCurrentRow(self.TAB_SYNC)
-            QMessageBox.warning(
+            show_warning_message(
                 self,
                 "Carpeta de versionado requerida",
                 "Selecciona una carpeta donde guardar las versiones anteriores.",

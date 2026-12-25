@@ -13,6 +13,7 @@ class UiSignalBridge(QObject):
     notify_requested = Signal(str, str)
     confirm_requested = Signal(str, str, str, object)
     conflict_requested = Signal(object, object)
+    file_lock_requested = Signal(object, object)
     pick_folder_requested = Signal(str, str, object)
     create_folder_requested = Signal(str, object)
     syncer_requested = Signal(str)

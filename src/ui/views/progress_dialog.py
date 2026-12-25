@@ -23,7 +23,7 @@ from src.config.models import ActionType
 from src.features.copiar.models import TransferProgress, TransferReport
 from src.shared.io_engine import format_bytes, format_duration, format_speed
 
-from src.ui.components import ElidedPathLabel
+from src.ui.components import ElidedPathLabel, install_center_on_show
 from src.ui.theme import apply_windows_titlebar_theme, build_stylesheet
 
 MAX_SPEED_SAMPLES = 48
@@ -58,7 +58,7 @@ class SpeedSparklineWidget(QWidget):
         rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         painter.setBrush(QColor(p["input_bg"]))
         painter.setPen(QPen(QColor(p["border"]), 1.0))
-        painter.drawRoundedRect(rect, 10.0, 10.0)
+        painter.drawRoundedRect(rect, 6.0, 6.0)
 
         # Horizontal reference grid lines
         grid_pen = QPen(QColor(p["border"]), 1.0, Qt.PenStyle.DotLine)
@@ -189,7 +189,9 @@ class TransferProgressDialog(QDialog):
         )
 
         self._build_ui(verb_gerund, item_count, noun, source_summary, destination)
+        self.adjustSize()
         apply_windows_titlebar_theme(self, is_dark)
+        install_center_on_show(self)
 
     def _build_ui(
         self,
@@ -281,7 +283,7 @@ class TransferProgressDialog(QDialog):
 
         # Footer buttons
         footer = QHBoxLayout()
-        self._status_lbl = QLabel("Escaneando origen con os.scandir...")
+        self._status_lbl = QLabel("Analizando archivos de origen...")
         self._status_lbl.setStyleSheet(f"color: {p['muted']}; font-size: 8.5pt;")
         footer.addWidget(self._status_lbl, 1)
 

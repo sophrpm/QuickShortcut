@@ -43,27 +43,27 @@ def populate_history_cards(
         row.setContentsMargins(14, 10, 14, 10)
         row.setSpacing(10)
 
-        badge = QLabel("✓" if entry.success else "!")
-        badge.setFixedSize(26, 26)
+        badge = QLabel("OK" if entry.success else "!")
+        badge.setFixedSize(28, 22)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge.setStyleSheet(
-            f"background-color: {p['accent_soft'] if entry.success else p['surface_alt']};"
-            f"color: {p['accent'] if entry.success else p['muted']};"
-            "border-radius: 13px; font-weight: 700;"
+            f"background-color: {p['status_active_soft'] if entry.success else p.get('warning_soft', p['surface_alt'])};"
+            f"color: {p['status_active'] if entry.success else p.get('warning', p['muted'])};"
+            "border-radius: 4px; font-size: 7.5pt; font-weight: 600;"
         )
         row.addWidget(badge)
 
         ts = QLabel(entry.timestamp)
         ts.setStyleSheet(
-            f"font-family: 'Consolas', monospace; font-size: 9pt; color: {p['muted']};"
+            f"font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 8.5pt; color: {p['muted']};"
         )
         row.addWidget(ts)
 
         hk = QLabel(format_hotkey_display(entry.hotkey))
         hk.setStyleSheet(
             f"background-color: {p['badge_bg']}; color: {p['badge_fg']};"
-            f"border: 1px solid {p['badge_border']}; border-radius: 8px;"
-            "padding: 3px 10px; font-family: 'Consolas', monospace; font-weight: 700; font-size: 8.5pt;"
+            f"border: 1px solid {p['badge_border']}; border-radius: 5px;"
+            "padding: 2px 8px; font-family: 'Cascadia Mono', 'Consolas', monospace; font-weight: 600; font-size: 8.5pt;"
         )
         row.addWidget(hk)
 

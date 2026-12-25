@@ -167,6 +167,20 @@ def create_vector_icon(name: str, color: str, size: int = 18) -> QIcon:
         painter.drawArc(QRectF(s * 0.18, s * 0.18, s * 0.64, s * 0.64), 210 * 16, 130 * 16)
         painter.drawLine(QPointF(s * 0.24, s * 0.66), QPointF(s * 0.38, s * 0.76))
         painter.drawLine(QPointF(s * 0.24, s * 0.66), QPointF(s * 0.18, s * 0.80))
+    elif name == "warning":
+        tri = QPainterPath()
+        tri.moveTo(cx, s * 0.16)
+        tri.lineTo(s * 0.86, s * 0.82)
+        tri.lineTo(s * 0.14, s * 0.82)
+        tri.closeSubpath()
+        painter.drawPath(tri)
+        painter.drawLine(QPointF(cx, s * 0.40), QPointF(cx, s * 0.60))
+        painter.setBrush(qcolor)
+        painter.drawEllipse(QRectF(cx - 1.1, s * 0.69, 2.2, 2.2))
+    elif name == "retry":
+        painter.drawArc(QRectF(s * 0.20, s * 0.20, s * 0.60, s * 0.60), 40 * 16, 280 * 16)
+        painter.drawLine(QPointF(s * 0.78, s * 0.22), QPointF(s * 0.78, s * 0.42))
+        painter.drawLine(QPointF(s * 0.78, s * 0.42), QPointF(s * 0.58, s * 0.42))
 
     painter.end()
     return QIcon(pixmap)

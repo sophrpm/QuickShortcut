@@ -10,7 +10,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from src.app.action_dispatcher import ActionDispatcher, build_system_confirmation_detail
 from src.app.signal_bridge import UiSignalBridge
@@ -20,6 +20,8 @@ from src.features.copiar import (
     ConflictAction,
     ConflictDecision,
     ConflictInfo,
+    FileLockAction,
+    FileLockInfo,
     TransferItemResult,
     TransferProgress,
     TransferReport,
@@ -129,6 +131,7 @@ class QuickMoveApplication:
         self._bridge.notify_requested.connect(self._notify_on_ui_thread, queued)
         self._bridge.confirm_requested.connect(self._prompt_confirmation_on_ui_thread, queued)
         self._bridge.conflict_requested.connect(self._prompt_conflict_on_ui_thread, queued)
+        self._bridge.file_lock_requested.connect(self._prompt_file_lock_on_ui_thread, queued)
         self._bridge.pick_folder_requested.connect(self._pick_folder_on_ui_thread, queued)
         self._bridge.create_folder_requested.connect(self._prompt_create_folder_on_ui_thread, queued)
         self._bridge.syncer_requested.connect(self._open_syncer_on_ui_thread, queued)
@@ -151,8 +154,24 @@ class QuickMoveApplication:
 
         self._tray.start()
         self._hotkey_manager.start()
-        self._window.show_window()
-        self._sync_hotkeys(notify_conflicts=True)
+
+        start_in_tray = (
+            self._settings.start_in_tray
+            or "--tray" in sys.argv
+            or "--minimized" in sys.argv
+        )
+        if start_in_tray and QSystemTrayIcon.isSystemTrayAvailable():
+            self._window.hide()
+            self._sync_hotkeys(notify_conflicts=False)
+            with self._state_lock:
+                startup_conflicts = dict(self._conflicts)
+            if startup_conflicts:
+                first_conflict = next(iter(startup_conflicts.values()))
+                self._tray.notify("Conflicto de atajos globales", first_conflict)
+            logger.info("%s started minimized in the System Tray.", APP_NAME)
+        else:
+            self._window.show_window()
+            self._sync_hotkeys(notify_conflicts=True)
 
         if self._elevation_failure is not None:
             self._window.show_warning(
@@ -547,7 +566,7 @@ class QuickMoveApplication:
         self._push_ui_state()
 
         def _worker() -> None:
-            report = undo_move_batch(items)
+            report = undo_move_batch(items, lock_resolver=self._request_file_lock_decision_sync)
             title, message = report.format_notification()
             self._notify_safe(f"Deshacer — {title}", message)
             self._record_activity(
@@ -680,6 +699,33 @@ class QuickMoveApplication:
                 return decision
             return ConflictDecision(action=ConflictAction.CANCEL)
 
+    def _prompt_file_lock_on_ui_thread(
+        self,
+        lock_info: FileLockInfo,
+        payload: dict[str, object],
+    ) -> None:
+        event: threading.Event = payload["event"]  # type: ignore[assignment]
+        try:
+            payload["decision"] = self._window.ask_file_in_use(lock_info)
+        finally:
+            event.set()
+
+    def _request_file_lock_decision_sync(self, lock_info: FileLockInfo) -> FileLockAction:
+        if self._shutting_down:
+            return FileLockAction.CANCEL
+        with self._confirm_lock:
+            done_event = threading.Event()
+            payload: dict[str, object] = {
+                "event": done_event,
+                "decision": FileLockAction.CANCEL,
+            }
+            self._bridge.file_lock_requested.emit(lock_info, payload)
+            done_event.wait()
+            decision = payload.get("decision")
+            if isinstance(decision, FileLockAction):
+                return decision
+            return FileLockAction.CANCEL
+
     def _pick_folder_on_ui_thread(
         self,
         title: str,
@@ -811,6 +857,9 @@ class QuickMoveApplication:
 
     def request_conflict_decision_sync(self, conflict: ConflictInfo) -> ConflictDecision:
         return self._request_conflict_decision_sync(conflict)
+
+    def request_file_lock_decision_sync(self, lock_info: FileLockInfo) -> FileLockAction:
+        return self._request_file_lock_decision_sync(lock_info)
 
     def request_destination_folder_sync(self, title: str, initial_dir: str = "") -> str | None:
         return self._request_destination_folder_sync(title=title, initial_dir=initial_dir)

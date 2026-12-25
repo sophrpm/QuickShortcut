@@ -1,6 +1,6 @@
-# Licencias de Terceros y Permisos Legales (Third-Party Notices)
+# Licencias de Terceros y Permisos Legales (Third-Party Notices) — QuickShortcut (`v1.2.0`)
 
-**QuickMove Shortcuts** incorpora o interactúa con las siguientes bibliotecas de código abierto:
+**QuickShortcut (`v1.2.0`)** incorpora o interactúa con las siguientes bibliotecas de código abierto:
 
 | Componente | Versión | Licencia | Proyecto |
 | :--- | :--- | :--- | :--- |

@@ -109,7 +109,7 @@ class LegalView(QWidget):
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
         title_lbl = QLabel("Legal y Términos")
-        title_lbl.setStyleSheet("font-size: 19pt; font-weight: 700;")
+        title_lbl.setStyleSheet("font-size: 16pt; font-weight: 600;")
         sub_lbl = QLabel("Consulta la licencia MIT, permisos del sistema y advertencias de uso.")
         sub_lbl.setStyleSheet(f"color: {p['muted']}; font-size: 9pt;")
         self._sub_lbl = sub_lbl

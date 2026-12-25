@@ -8,7 +8,6 @@ from typing import Callable
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLineEdit,
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from src.features.syncer.models import FolderPair
 from src.features.syncer.ui.table_model import SyncTableModel
+from src.ui.components import pick_directory_dialog
 
 class _DragCheckTableView(QTableView):
     """Virtualized ``QTableView`` where dragging across rows automatically marks selected items."""
@@ -176,7 +176,7 @@ class _FolderPairRow(QWidget):
     def _browse(self, target: QLineEdit, title: str) -> None:
         cur = target.text().strip()
         start = cur if cur and Path(cur).exists() else str(Path.home())
-        picked = QFileDialog.getExistingDirectory(self, title, start)
+        picked = pick_directory_dialog(self.window(), title, start)
         if picked:
             target.setText(str(Path(picked)))
 

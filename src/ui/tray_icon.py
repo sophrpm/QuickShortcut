@@ -137,7 +137,9 @@ class TrayIconManager:
             self._pause_action.setText(self._pause_label())
         if self._tray is not None:
             paused = self._is_paused_provider()
-            self._tray.setToolTip(f"{APP_NAME} (Pausado)" if paused else APP_NAME)
+            self._tray.setToolTip(
+                f"{APP_NAME} v{__version__} (Pausado)" if paused else f"{APP_NAME} v{__version__}"
+            )
 
     def notify(self, title: str, message: str) -> None:
         """Show a discreet Windows balloon/toast notification from the tray icon."""

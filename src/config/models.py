@@ -133,18 +133,18 @@ class ActionType(str, Enum):
 
     @property
     def combo_label(self) -> str:
-        """Return a descriptive Spanish label with symbol for the combo box."""
+        """Return a clean, emoji-free Spanish label for the action combo box."""
         labels = {
-            ActionType.MOVE: "⇄  Mover archivos seleccionados",
-            ActionType.COPY: "❐  Copiar archivos seleccionados",
-            ActionType.CREATE_FOLDER: "📁  Crear carpeta nueva",
-            ActionType.SYNC_FOLDERS: "🔄  Sincronizar carpetas (abrir Syncer)",
-            ActionType.RUN_PROGRAM: "▶  Ejecutar programa, script o acceso directo",
-            ActionType.CLOSE_WINDOW: "✕  Cerrar la ventana activa actual",
-            ActionType.SYSTEM_RESTART: "↻  Reiniciar equipo (Windows)",
-            ActionType.SYSTEM_SHUTDOWN: "⏻  Apagar equipo (Windows)",
-            ActionType.SYSTEM_SLEEP: "☾  Suspender equipo (Windows)",
-            ActionType.SYSTEM_LOCK: "🔒  Bloquear sesión de Windows",
+            ActionType.MOVE: "Mover archivos seleccionados",
+            ActionType.COPY: "Copiar archivos seleccionados",
+            ActionType.CREATE_FOLDER: "Crear carpeta nueva",
+            ActionType.SYNC_FOLDERS: "Sincronizar carpetas (abrir Syncer)",
+            ActionType.RUN_PROGRAM: "Ejecutar programa, script o acceso directo",
+            ActionType.CLOSE_WINDOW: "Cerrar la ventana activa actual",
+            ActionType.SYSTEM_RESTART: "Reiniciar equipo (Windows)",
+            ActionType.SYSTEM_SHUTDOWN: "Apagar equipo (Windows)",
+            ActionType.SYSTEM_SLEEP: "Suspender equipo (Windows)",
+            ActionType.SYSTEM_LOCK: "Bloquear sesión de Windows",
         }
         return labels[self]
 
@@ -190,6 +190,7 @@ class AppSettings:
 
     theme: ThemeMode = ThemeMode.SYSTEM
     run_on_startup: bool = False
+    start_in_tray: bool = False
     confirm_all_actions: bool = False
     confirm_power_actions: bool = True
     universal_explorer_support: bool = True
@@ -206,6 +207,7 @@ class AppSettings:
         return {
             "theme": self.theme.value,
             "run_on_startup": self.run_on_startup,
+            "start_in_tray": self.start_in_tray,
             "confirm_all_actions": self.confirm_all_actions,
             "confirm_power_actions": self.confirm_power_actions,
             "universal_explorer_support": self.universal_explorer_support,
@@ -239,6 +241,7 @@ class AppSettings:
         return cls(
             theme=theme,
             run_on_startup=bool(data.get("run_on_startup", False)),
+            start_in_tray=bool(data.get("start_in_tray", False)),
             confirm_all_actions=bool(data.get("confirm_all_actions", False)),
             confirm_power_actions=bool(data.get("confirm_power_actions", True)),
             universal_explorer_support=bool(data.get("universal_explorer_support", True)),

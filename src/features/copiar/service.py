@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from src.config.models import ActionType
-from src.features.copiar.conflicts import ConflictAction, ConflictResolver
+from src.features.copiar.conflicts import ConflictAction, ConflictResolver, FileLockResolver
 from src.features.copiar.models import (
     DestinationUnavailableError,
     TransferProgress,
@@ -34,6 +34,7 @@ def execute_transfer(
     max_workers: int | None = None,
     conflict_resolver: ConflictResolver | None = None,
     default_conflict_action: ConflictAction = ConflictAction.RENAME,
+    lock_resolver: FileLockResolver | None = None,
 ) -> TransferReport:
     """Move or copy selected files and folders with Win32 FastScan + 200-300+ MB/s I/O."""
     start_ts = time.perf_counter()
@@ -87,7 +88,13 @@ def execute_transfer(
             break
 
         if item.same_device_move:
-            execute_same_device_move(item, tracker, report)
+            execute_same_device_move(
+                item,
+                tracker,
+                report,
+                cancel_event=cancel_event,
+                lock_resolver=lock_resolver,
+            )
         elif action is ActionType.MOVE:
             execute_cross_device_move(
                 item=item,
@@ -95,6 +102,7 @@ def execute_transfer(
                 cancel_event=cancel_event,
                 worker_count=worker_count,
                 report=report,
+                lock_resolver=lock_resolver,
             )
         else:
             execute_copy_item(
@@ -104,6 +112,7 @@ def execute_transfer(
                 cancel_event=cancel_event,
                 worker_count=worker_count,
                 report=report,
+                lock_resolver=lock_resolver,
             )
 
     report.total_bytes_transferred = tracker.bytes_done
@@ -123,6 +132,7 @@ def execute_copy(
     max_workers: int | None = None,
     conflict_resolver: ConflictResolver | None = None,
     default_conflict_action: ConflictAction = ConflictAction.RENAME,
+    lock_resolver: FileLockResolver | None = None,
 ) -> TransferReport:
     """Copy selected files and folders to ``destination`` at maximum throughput."""
     return execute_transfer(
@@ -134,6 +144,7 @@ def execute_copy(
         max_workers=max_workers,
         conflict_resolver=conflict_resolver,
         default_conflict_action=default_conflict_action,
+        lock_resolver=lock_resolver,
     )
 
 
@@ -150,6 +161,7 @@ class CopyService:
         max_workers: int | None = None,
         conflict_resolver: ConflictResolver | None = None,
         default_conflict_action: ConflictAction = ConflictAction.RENAME,
+        lock_resolver: FileLockResolver | None = None,
     ) -> TransferReport:
         return execute_copy(
             sources=sources,
@@ -159,4 +171,5 @@ class CopyService:
             max_workers=max_workers,
             conflict_resolver=conflict_resolver,
             default_conflict_action=default_conflict_action,
+            lock_resolver=lock_resolver,
         )

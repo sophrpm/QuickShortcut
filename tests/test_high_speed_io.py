@@ -58,11 +58,11 @@ class TestHighSpeedIOEngine(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_version_is_1_1_2(self) -> None:
+    def test_version_is_1_2_0(self) -> None:
         from src.core.legal_texts import TERMS_AND_CONDITIONS_TEXT
 
-        self.assertEqual(__version__, "1.1.2")
-        self.assertIn("QuickShortcut v1.1.2", TERMS_AND_CONDITIONS_TEXT)
+        self.assertEqual(__version__, "1.2.0")
+        self.assertIn("QuickShortcut v1.2.0", TERMS_AND_CONDITIONS_TEXT)
 
     def test_unbuffered_double_buffered_copy_preserves_unaligned_size_hash_and_mtime(self) -> None:
         src = self.root / "large_unaligned.bin"
@@ -828,9 +828,13 @@ class TestStaticAndGuiStartupIntegrity(unittest.TestCase):
 
         from src import main as app_main
         from src.config.models import AppSettings, Shortcut
-        from src.features.copiar.ui import FileConflictDialog
+        from src.features.copiar.ui import FileConflictDialog, FileInUseDialog
         from src.features.syncer.ui import SyncerWindow, _SyncOptionsDialog
-        from src.ui.components import ActionConfirmationDialog, CreateFolderDialog
+        from src.shared.io_engine import FileLockInfo
+        from src.ui.components import (
+            ActionConfirmationDialog,
+            CreateFolderDialog,
+        )
         from src.ui.theme import DARK_PALETTE
         from src.ui.views import ShortcutDialog, TransferProgressDialog
 
@@ -879,13 +883,27 @@ class TestStaticAndGuiStartupIntegrity(unittest.TestCase):
                 pd = TransferProgressDialog(
                     ActionType.COPY, td, td, 2, threading.Event(), DARK_PALETTE, True
                 )
+                fl = FileInUseDialog(
+                    FileLockInfo(
+                        path=sample_p,
+                        operation="Mover",
+                        detail="Archivo en uso (Win32 32)",
+                        locking_processes=("Microsoft Word",),
+                        attempt=1,
+                    ),
+                    DARK_PALETTE,
+                    True,
+                )
                 sw = SyncerWindow(DARK_PALETTE, True, AppSettings())
                 od = _SyncOptionsDialog(SyncOptions(), DARK_PALETTE, True)
                 self.assertEqual(qm._window._brand_sub.text(), f"QuickShortcut v{__version__}")
                 self.assertIn(f"v{__version__}", qm._window.windowTitle())
                 self.assertIn(f"v{__version__}", sw.windowTitle())
+                self.assertIn(f"v{__version__}", fl.windowTitle())
+                for centered_dlg in (sd, cd, fc, fc_dir, cf, pd, fl, od):
+                    self.assertTrue(bool(centered_dlg.property("_qs_center_installed")))
                 qt_app.processEvents()
-                for dlg in (sd, cd, fc, fc_dir, cf, pd, od, sw):
+                for dlg in (sd, cd, fc, fc_dir, cf, pd, fl, od, sw):
                     dlg.close()
                 qm._window.allow_close()
                 qm._window.close()
@@ -894,6 +912,284 @@ class TestStaticAndGuiStartupIntegrity(unittest.TestCase):
                     os.environ.pop("APPDATA", None)
                 else:
                     os.environ["APPDATA"] = old_appdata
+
+
+class TestV120FeaturesAndFileLockControl(unittest.TestCase):
+    """Validates v1.2.0 start-in-tray, centered full-file pickers, and file-in-use retry/cancel."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.src_dir = self.root / "src"
+        self.dst_dir = self.root / "dst"
+        self.src_dir.mkdir()
+        self.dst_dir.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _open_exclusive_win32_handle(path: Path) -> int:
+        """Acquire a Win32 handle with share_mode=0 so other I/O hits ERROR_SHARING_VIOLATION."""
+        from src.shared.io_engine.win32_api import (
+            FILE_ATTRIBUTE_NORMAL,
+            GENERIC_READ,
+            GENERIC_WRITE,
+            INVALID_HANDLE_VALUE,
+            KERNEL32,
+            OPEN_EXISTING,
+        )
+
+        assert KERNEL32 is not None
+        handle = KERNEL32.CreateFileW(
+            str(path),
+            GENERIC_READ | GENERIC_WRITE,
+            0,  # No sharing -> triggers ERROR_SHARING_VIOLATION (32)
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        assert handle and handle != INVALID_HANDLE_VALUE
+        return int(handle)
+
+    @staticmethod
+    def _close_win32_handle(handle: int | None) -> None:
+        from src.shared.io_engine.win32_api import KERNEL32
+
+        if handle is not None and KERNEL32 is not None:
+            KERNEL32.CloseHandle(handle)
+
+    def test_start_in_tray_setting_roundtrip_and_startup_behavior(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QApplication
+
+        from src import main as app_main
+        from src.config.models import AppSettings
+        from src.config.storage import ShortcutStorage
+
+        cfg_path = self.root / "shortcuts_config.json"
+        storage = ShortcutStorage(config_path=cfg_path)
+        self.assertFalse(AppSettings().start_in_tray)
+
+        storage.save([], AppSettings(start_in_tray=True))
+        loaded = storage.load_with_status()
+        self.assertTrue(loaded.settings.start_in_tray)
+
+        # Verify QuickMoveApplication.run() keeps MainWindow hidden when start_in_tray=True
+        old_appdata = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = str(self.root)
+        try:
+            qt_app = QApplication.instance() or QApplication([])
+            qm = app_main.QuickMoveApplication(qt_app)  # type: ignore[arg-type]
+            qm._storage = storage
+            with (
+                patch.object(qm._tray, "start"),
+                patch.object(qm._tray, "stop"),
+                patch.object(qm._hotkey_manager, "start"),
+                patch.object(qm._hotkey_manager, "stop"),
+                patch.object(qm._hotkey_manager, "sync_shortcuts", return_value={}),
+                patch.object(qm._window, "show_window") as mock_show,
+                patch.object(qt_app, "exec", return_value=0),
+                patch("src.app.application.QSystemTrayIcon.isSystemTrayAvailable", return_value=True),
+            ):
+                rc = qm.run()
+            self.assertEqual(rc, 0)
+            mock_show.assert_not_called()
+        finally:
+            if old_appdata is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_appdata
+
+    def test_directory_picker_uses_native_win11_dialog_showing_all_files_and_centering(self) -> None:
+        from src.ui.components.native_file_dialog import (
+            FOLDER_SENTINEL_NAME,
+            FOS_DONTADDTORECENT,
+            FOS_FORCEFILESYSTEM,
+            FOS_NOVALIDATE,
+            FOS_OVERWRITEPROMPT,
+            FOS_PATHMUSTEXIST,
+            FOS_PICKFOLDERS,
+            center_native_win32_dialog,
+            compute_native_folder_dialog_options,
+            resolve_picked_directory,
+        )
+
+        # Verify native Windows 11 IFileSaveDialog flags show ALL files (no FOS_PICKFOLDERS, no overwrite prompt)
+        flags = compute_native_folder_dialog_options(FOS_OVERWRITEPROMPT | FOS_PICKFOLDERS)
+        self.assertEqual(flags & FOS_PICKFOLDERS, 0)
+        self.assertEqual(flags & FOS_OVERWRITEPROMPT, 0)
+        self.assertTrue(bool(flags & FOS_NOVALIDATE))
+        self.assertTrue(bool(flags & FOS_PATHMUSTEXIST))
+        self.assertTrue(bool(flags & FOS_DONTADDTORECENT))
+        self.assertTrue(bool(flags & FOS_FORCEFILESYSTEM))
+
+        # Sentinel filename inside a directory resolves cleanly to that directory
+        sentinel_result = str(self.dst_dir / FOLDER_SENTINEL_NAME)
+        self.assertEqual(resolve_picked_directory(sentinel_result), str(self.dst_dir))
+
+        # Clicking an existing file inside a directory resolves cleanly to its parent folder
+        sample_file = self.dst_dir / "documento.pdf"
+        sample_file.write_bytes(b"PDF")
+        self.assertEqual(resolve_picked_directory(str(sample_file)), str(self.dst_dir))
+
+        # Selecting an existing directory directly resolves to that directory
+        self.assertEqual(resolve_picked_directory(str(self.dst_dir)), str(self.dst_dir))
+
+        # WH_CBT centering context manager installs and unhooks cleanly
+        with center_native_win32_dialog(topmost=False):
+            pass
+
+    def test_file_in_use_retry_and_cancel_for_move_copy_and_syncer(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Win32 file lock test requires Windows.")
+
+        from src.shared.io_engine import FileLockAction, FileLockInfo
+
+        # 1) MOVE a locked file -> user closes app & clicks RETRY -> succeeds on attempt 2
+        locked_src = self.src_dir / "documento_abierto.docx"
+        locked_src.write_bytes(b"CONTENIDO_IMPORTANTE")
+        handle_box: list[int | None] = [self._open_exclusive_win32_handle(locked_src)]
+        prompts: list[FileLockInfo] = []
+
+        def _release_and_retry(info: FileLockInfo) -> FileLockAction:
+            prompts.append(info)
+            self._close_win32_handle(handle_box[0])
+            handle_box[0] = None
+            return FileLockAction.RETRY
+
+        try:
+            rep = execute_move([locked_src], self.dst_dir, lock_resolver=_release_and_retry)
+        finally:
+            self._close_win32_handle(handle_box[0])
+
+        self.assertFalse(rep.has_errors)
+        self.assertFalse(rep.cancelled)
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(prompts[0].path.name, "documento_abierto.docx")
+        self.assertEqual(rep.success_count, 1)
+        self.assertFalse(locked_src.exists())
+        self.assertEqual((self.dst_dir / "documento_abierto.docx").read_bytes(), b"CONTENIDO_IMPORTANTE")
+
+        # 2) MOVE a locked file -> user clicks CANCEL -> cancelled cleanly, file untouched
+        cancel_src = self.src_dir / "bloqueado_cancelar.xlsx"
+        cancel_src.write_bytes(b"EXCEL_DATA")
+        h_cancel = self._open_exclusive_win32_handle(cancel_src)
+        cancel_prompts: list[FileLockInfo] = []
+        try:
+            rep_cancel = execute_move(
+                [cancel_src],
+                self.dst_dir,
+                lock_resolver=lambda info: (cancel_prompts.append(info) or FileLockAction.CANCEL),
+            )
+        finally:
+            self._close_win32_handle(h_cancel)
+
+        self.assertTrue(rep_cancel.cancelled)
+        self.assertEqual(len(cancel_prompts), 1)
+        self.assertTrue(cancel_src.exists())
+        self.assertFalse((self.dst_dir / "bloqueado_cancelar.xlsx").exists())
+
+        # 3) COPY overwriting a locked destination file -> RETRY after closing succeeds
+        copy_src = self.src_dir / "reporte.pdf"
+        copy_dst = self.dst_dir / "reporte.pdf"
+        copy_src.write_bytes(b"PDF_V2")
+        copy_dst.write_bytes(b"PDF_V1")
+        h_copy: list[int | None] = [self._open_exclusive_win32_handle(copy_dst)]
+        copy_prompts: list[FileLockInfo] = []
+
+        def _release_copy_and_retry(info: FileLockInfo) -> FileLockAction:
+            copy_prompts.append(info)
+            self._close_win32_handle(h_copy[0])
+            h_copy[0] = None
+            return FileLockAction.RETRY
+
+        try:
+            rep_copy = execute_copy(
+                [copy_src],
+                self.dst_dir,
+                conflict_resolver=lambda _c: ConflictDecision(action=ConflictAction.OVERWRITE),
+                lock_resolver=_release_copy_and_retry,
+            )
+        finally:
+            self._close_win32_handle(h_copy[0])
+
+        self.assertFalse(rep_copy.has_errors)
+        self.assertEqual(len(copy_prompts), 1)
+        self.assertEqual(copy_dst.read_bytes(), b"PDF_V2")
+
+        # 4) Syncer updating a locked destination file -> RETRY after closing succeeds
+        sync_left = self.root / "sync_a"
+        sync_right = self.root / "sync_b"
+        sync_left.mkdir()
+        sync_right.mkdir()
+        (sync_left / "plan.txt").write_text("actualizado", encoding="utf-8")
+        (sync_right / "plan.txt").write_text("viejo", encoding="utf-8")
+        now = time.time()
+        os.utime(sync_left / "plan.txt", (now, now))
+        os.utime(sync_right / "plan.txt", (now - 120, now - 120))
+
+        cmp_res = compare_folder_pairs(
+            [FolderPair(str(sync_left), str(sync_right))],
+            options=SyncOptions(sync_mode=SyncMode.UPDATE),
+            default_included=True,
+        )
+        h_sync: list[int | None] = [self._open_exclusive_win32_handle(sync_right / "plan.txt")]
+        sync_prompts: list[FileLockInfo] = []
+
+        def _release_sync_and_retry(info: FileLockInfo) -> FileLockAction:
+            sync_prompts.append(info)
+            self._close_win32_handle(h_sync[0])
+            h_sync[0] = None
+            return FileLockAction.RETRY
+
+        try:
+            rep_sync = execute_sync(
+                cmp_res.items,
+                options=SyncOptions(
+                    sync_mode=SyncMode.UPDATE,
+                    deletion_mode=DeletionMode.PERMANENT,
+                ),
+                lock_resolver=_release_sync_and_retry,
+            )
+        finally:
+            self._close_win32_handle(h_sync[0])
+
+        self.assertEqual(rep_sync.errors, [])
+        self.assertEqual(len(sync_prompts), 1)
+        self.assertEqual((sync_right / "plan.txt").read_text(encoding="utf-8"), "actualizado")
+
+    def test_file_in_use_dialog_buttons_and_decision(self) -> None:
+        from PySide6.QtWidgets import QApplication, QPushButton
+
+        from src.features.copiar.ui import FileInUseDialog
+        from src.shared.io_engine import FileLockAction, FileLockInfo
+        from src.ui.theme import LIGHT_PALETTE
+
+        _app = QApplication.instance() or QApplication([])
+        sample = self.src_dir / "presentacion.pptx"
+        sample.write_bytes(b"PPTX")
+        dlg = FileInUseDialog(
+            FileLockInfo(
+                path=sample,
+                operation="Mover",
+                detail="Archivo en uso (Win32 32)",
+                locking_processes=("Microsoft PowerPoint",),
+                attempt=2,
+            ),
+            LIGHT_PALETTE,
+            False,
+        )
+        try:
+            btns = {b.text(): b for b in dlg.findChildren(QPushButton)}
+            self.assertIn("Reintentar", btns)
+            self.assertIn("Cancelar", btns)
+            btns["Reintentar"].click()
+            self.assertEqual(dlg.decision, FileLockAction.RETRY)
+        finally:
+            dlg.close()
 
 
 if __name__ == "__main__":

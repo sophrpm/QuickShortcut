@@ -35,7 +35,9 @@ from src.shared.io_engine.win32_api import (
     CREATE_NEW,
     ERROR_ACCESS_DENIED,
     ERROR_FILE_NOT_FOUND,
+    ERROR_LOCK_VIOLATION,
     ERROR_REQUEST_ABORTED,
+    ERROR_SHARING_VIOLATION,
     FILE_ALLOCATION_INFO,
     FILE_ALLOCATION_INFO_CLASS,
     FILE_ATTRIBUTE_HIDDEN,
@@ -507,7 +509,12 @@ def _copy_file_ex_win32(
         raise IOTransferCancelledError("Transferencia cancelada por el usuario.")
 
     # Some virtual/network drives reject COPY_FILE_NO_BUFFERING; let caller retry buffered
-    if no_buffering and win_err not in (ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND):
+    if no_buffering and win_err not in (
+        ERROR_ACCESS_DENIED,
+        ERROR_FILE_NOT_FOUND,
+        ERROR_SHARING_VIOLATION,
+        ERROR_LOCK_VIOLATION,
+    ):
         return False
 
     raise map_win32_error(win_err, dst_str)
@@ -698,7 +705,12 @@ def fast_move_file(
                         on_bytes(size_hint)
                     return
                 win_err = ctypes.get_last_error()
-            if win_err in (ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND):
+            if win_err in (
+                ERROR_ACCESS_DENIED,
+                ERROR_FILE_NOT_FOUND,
+                ERROR_SHARING_VIOLATION,
+                ERROR_LOCK_VIOLATION,
+            ):
                 raise map_win32_error(win_err, src_str)
         else:
             try:

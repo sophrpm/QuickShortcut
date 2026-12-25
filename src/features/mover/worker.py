@@ -24,10 +24,12 @@ from src.features.copiar.worker import (
     stage_existing_dir_for_replace,
 )
 from src.shared.io_engine import (
+    FileLockResolver,
     IOTransferCancelledError,
     ProgressTracker,
     fast_delete_file,
     fast_move_file,
+    run_with_lock_retry,
 )
 from src.utils.logger import get_logger
 
@@ -49,22 +51,41 @@ def execute_same_device_move(
     item: PlannedTransferItem,
     tracker: ProgressTracker,
     report: TransferReport,
+    *,
+    cancel_event: threading.Event | None = None,
+    lock_resolver: FileLockResolver | None = None,
 ) -> None:
     """Perform an O(1) instant same-volume rename/replace via Win32 ``MoveFileExW`` / ``shutil.move``."""
-    applied_renames = apply_pre_renames(item.pre_renames, report)
+    applied_renames = apply_pre_renames(
+        item.pre_renames,
+        report,
+        cancel_event=cancel_event,
+        lock_resolver=lock_resolver,
+        operation_label="Mover",
+    )
     if applied_renames is None:
         return
 
     staged_old: Path | None = None
     if item.replace_existing_dir and item.target.exists():
         try:
-            staged_old = stage_existing_dir_for_replace(item.target)
+            staged_old = run_with_lock_retry(
+                lambda: stage_existing_dir_for_replace(item.target),
+                target_path=item.target,
+                operation_label="Mover",
+                lock_resolver=lock_resolver,
+                cancel_event=cancel_event,
+            )
+        except IOTransferCancelledError:
+            rollback_pre_renames(applied_renames)
+            report.cancelled = True
+            return
         except OSError as exc:
             rollback_pre_renames(applied_renames)
             report.errors.append(format_file_error(item.target, exc))
             return
 
-    try:
+    def _do_move() -> None:
         if item.overwritten and not item.is_dir:
             fast_move_file(
                 str(item.source),
@@ -72,9 +93,25 @@ def execute_same_device_move(
                 same_drive=True,
                 replace_existing=True,
                 size_hint=item.total_bytes,
+                cancel_event=cancel_event,
             )
         else:
             shutil.move(str(item.source), str(item.target))
+
+    try:
+        run_with_lock_retry(
+            _do_move,
+            target_path=item.source,
+            secondary_path=item.target,
+            operation_label="Mover",
+            lock_resolver=lock_resolver,
+            cancel_event=cancel_event,
+        )
+    except IOTransferCancelledError:
+        restore_staged_dir(staged_old, item.target)
+        rollback_pre_renames(applied_renames)
+        report.cancelled = True
+        return
     except PermissionError as exc:
         restore_staged_dir(staged_old, item.target)
         rollback_pre_renames(applied_renames)
@@ -108,7 +145,16 @@ def execute_same_device_move(
 
     if staged_old is not None:
         try:
-            remove_tree_robust(staged_old)
+            run_with_lock_retry(
+                lambda: remove_tree_robust(staged_old),
+                target_path=staged_old,
+                operation_label="Mover",
+                lock_resolver=lock_resolver,
+                cancel_event=cancel_event,
+            )
+        except IOTransferCancelledError:
+            report.cancelled = True
+            return
         except OSError as exc:
             logger.error("Failed removing staged replaced dir %s: %s", staged_old, exc)
             report.errors.append(format_file_error(item.target, exc))
@@ -138,9 +184,16 @@ def _execute_same_device_merge_move(
     tracker: ProgressTracker,
     cancel_event: threading.Event | None,
     report: TransferReport,
+    lock_resolver: FileLockResolver | None = None,
 ) -> None:
     """Move planned files inside a conditionally merged folder on the same volume in O(1) per file."""
-    applied_renames = apply_pre_renames(item.pre_renames, report)
+    applied_renames = apply_pre_renames(
+        item.pre_renames,
+        report,
+        cancel_event=cancel_event,
+        lock_resolver=lock_resolver,
+        operation_label="Mover",
+    )
     if applied_renames is None:
         return
 
@@ -166,12 +219,19 @@ def _execute_same_device_merge_move(
                 report.cancelled = True
                 return
             try:
-                fast_move_file(
-                    str(src_f),
-                    str(dst_f),
-                    same_drive=True,
-                    replace_existing=allow_overwrite,
-                    size_hint=f_size,
+                run_with_lock_retry(
+                    lambda sf=src_f, df=dst_f, sz=f_size, ov=allow_overwrite: fast_move_file(
+                        str(sf),
+                        str(df),
+                        same_drive=True,
+                        replace_existing=ov,
+                        size_hint=sz,
+                        cancel_event=cancel_event,
+                    ),
+                    target_path=src_f,
+                    secondary_path=dst_f,
+                    operation_label="Mover",
+                    lock_resolver=lock_resolver,
                     cancel_event=cancel_event,
                 )
                 tracker.complete_file(src_f.name, bytes_delta=f_size)
@@ -186,7 +246,16 @@ def _execute_same_device_merge_move(
         _prune_empty_dirs(item.source)
     else:
         try:
-            remove_tree_robust(item.source)
+            run_with_lock_retry(
+                lambda: remove_tree_robust(item.source),
+                target_path=item.source,
+                operation_label="Mover",
+                lock_resolver=lock_resolver,
+                cancel_event=cancel_event,
+            )
+        except IOTransferCancelledError:
+            report.cancelled = True
+            return
         except OSError as exc:
             report.errors.append(
                 f"'{item.source.name}' se movió pero no se pudo eliminar el origen: {exc.strerror or exc}"
@@ -217,10 +286,17 @@ def execute_cross_device_move(
     cancel_event: threading.Event | None,
     worker_count: int,
     report: TransferReport,
+    lock_resolver: FileLockResolver | None = None,
 ) -> None:
     """Copy a tree across drives at 200-300+ MB/s and remove moved source items after full success."""
     if item.is_dir and item.merge_existing_dir and is_same_device(item.source, item.target.parent):
-        _execute_same_device_merge_move(item, tracker, cancel_event, report)
+        _execute_same_device_merge_move(
+            item,
+            tracker,
+            cancel_event,
+            report,
+            lock_resolver=lock_resolver,
+        )
         return
 
     copied_ok = execute_copy_item(
@@ -230,6 +306,7 @@ def execute_cross_device_move(
         cancel_event=cancel_event,
         worker_count=worker_count,
         report=report,
+        lock_resolver=lock_resolver,
     )
     if not copied_ok:
         return
@@ -243,12 +320,33 @@ def execute_cross_device_move(
             if item.has_skipped_children:
                 # Preserve skipped source files (matching Windows Explorer Move semantics).
                 for src_f, _dst_f, _f_size, _allow_ov in item.file_tasks:
-                    fast_delete_file(str(src_f))
+                    run_with_lock_retry(
+                        lambda sf=src_f: fast_delete_file(str(sf)),
+                        target_path=src_f,
+                        operation_label="Mover",
+                        lock_resolver=lock_resolver,
+                        cancel_event=cancel_event,
+                    )
                 _prune_empty_dirs(item.source)
             else:
-                remove_tree_robust(item.source)
+                run_with_lock_retry(
+                    lambda: remove_tree_robust(item.source),
+                    target_path=item.source,
+                    operation_label="Mover",
+                    lock_resolver=lock_resolver,
+                    cancel_event=cancel_event,
+                )
         else:
-            fast_delete_file(str(item.source))
+            run_with_lock_retry(
+                lambda: fast_delete_file(str(item.source)),
+                target_path=item.source,
+                operation_label="Mover",
+                lock_resolver=lock_resolver,
+                cancel_event=cancel_event,
+            )
+    except IOTransferCancelledError:
+        report.cancelled = True
+        return
     except PermissionError as exc:
         logger.error("Cross-device move copied but source locked %s: %s", item.source, exc)
         report.errors.append(

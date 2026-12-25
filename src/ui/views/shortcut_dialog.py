@@ -9,12 +9,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -29,7 +27,14 @@ from src.shared.hotkeys import (
     suggest_next_hotkey,
     validate_unique_hotkey,
 )
-from src.ui.components import AnimatedToggleSwitch
+from src.ui.components import (
+    AnimatedToggleSwitch,
+    ask_question_message,
+    install_center_on_show,
+    pick_directory_dialog,
+    pick_open_file_dialog,
+    show_warning_message,
+)
 from src.ui.components.hotkey_capture import HotkeyCaptureEdit
 from src.ui.theme import apply_windows_titlebar_theme, build_stylesheet
 
@@ -48,6 +53,7 @@ class ShortcutDialog(QDialog):
         self._existing_shortcuts = list(existing_shortcuts)
         self._editing_shortcut = editing_shortcut
         self._palette = palette
+        self._is_dark = is_dark
         self._result_shortcut: Shortcut | None = None
         self._user_touched_confirm = editing_shortcut is not None
 
@@ -90,7 +96,9 @@ class ShortcutDialog(QDialog):
         self._build_ui(initial_destination, initial_arguments)
         self._sync_action_ui()
         self._refresh_hotkey_validation()
+        self.adjustSize()
         apply_windows_titlebar_theme(self, is_dark)
+        install_center_on_show(self)
 
     @property
     def result_shortcut(self) -> Shortcut | None:
@@ -106,7 +114,7 @@ class ShortcutDialog(QDialog):
         heading = QLabel(
             "Editar atajo global" if self._editing_shortcut else "Crear nuevo atajo global"
         )
-        heading.setStyleSheet("font-size: 15pt; font-weight: 700;")
+        heading.setStyleSheet("font-size: 14pt; font-weight: 600;")
         outer.addWidget(heading)
 
         # --- Card 1: Hotkey Capture ---
@@ -355,13 +363,13 @@ class ShortcutDialog(QDialog):
                 exclude_id=exclude_id,
             )
         except (InvalidHotkeyError, DuplicateHotkeyError) as exc:
-            self._validation_lbl.setText(f"⚠  {exc}")
+            self._validation_lbl.setText(str(exc))
             self._validation_lbl.setStyleSheet(
-                f"color: {self._palette['accent']}; font-size: 8.8pt; font-weight: 700;"
+                f"color: {self._palette.get('warning', self._palette['accent'])}; font-size: 8.8pt; font-weight: 600;"
             )
             return False
 
-        self._validation_lbl.setText("✓  Combinación válida y disponible.")
+        self._validation_lbl.setText("Combinación válida y disponible.")
         self._validation_lbl.setStyleSheet(
             f"color: {self._palette['status_active']}; font-size: 8.8pt; font-weight: 600;"
         )
@@ -458,10 +466,12 @@ class ShortcutDialog(QDialog):
     def _browse_directory(self) -> None:
         current = self._dir_edit.text().strip()
         start_dir = current if current and Path(current).exists() else str(Path.home())
-        selected = QFileDialog.getExistingDirectory(
+        selected = pick_directory_dialog(
             self,
             "Seleccionar carpeta destino",
             start_dir,
+            palette=self._palette,
+            is_dark=self._is_dark,
         )
         if selected:
             self._dir_edit.setText(str(Path(selected)))
@@ -473,11 +483,13 @@ class ShortcutDialog(QDialog):
             if current and Path(current).parent.exists()
             else str(Path.home())
         )
-        selected, _ = QFileDialog.getOpenFileName(
+        selected = pick_open_file_dialog(
             self,
             "Seleccionar programa o script",
             start_dir,
-            "Programas y scripts (*.exe *.bat *.cmd *.lnk *.ps1);;Todos los archivos (*.*)",
+            "Todos los archivos (*.*);;Programas y scripts (*.exe *.bat *.cmd *.lnk *.ps1)",
+            palette=self._palette,
+            is_dark=self._is_dark,
         )
         if selected:
             self._prog_edit.setText(str(Path(selected)))
@@ -491,7 +503,7 @@ class ShortcutDialog(QDialog):
                 exclude_id=exclude_id,
             )
         except (InvalidHotkeyError, DuplicateHotkeyError) as exc:
-            QMessageBox.warning(self, "Atajo no válido", str(exc))
+            show_warning_message(self, "Atajo no válido", str(exc))
             self._capture_edit.setFocus()
             return
 
@@ -502,7 +514,7 @@ class ShortcutDialog(QDialog):
         if action.supports_folder_target:
             raw_dest = self._dir_edit.text().strip()
             if not self._ask_destination and not raw_dest:
-                QMessageBox.warning(
+                show_warning_message(
                     self,
                     "Carpeta requerida",
                     "Selecciona o escribe una carpeta para este atajo.",
@@ -516,17 +528,15 @@ class ShortcutDialog(QDialog):
                 except OSError:
                     exists_ok = False
                 if not exists_ok:
-                    ans = QMessageBox.question(
+                    if not ask_question_message(
                         self,
                         "Carpeta no encontrada",
                         (
                             f"La carpeta '{raw_dest}' no existe o la unidad no está disponible.\n\n"
                             "¿Deseas guardar el atajo de todos modos?"
                         ),
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No,
-                    )
-                    if ans != QMessageBox.StandardButton.Yes:
+                        default_yes=False,
+                    ):
                         self._dir_edit.setFocus()
                         return
                 destination_clean = str(dest_path)
@@ -534,7 +544,7 @@ class ShortcutDialog(QDialog):
         elif action is ActionType.RUN_PROGRAM:
             raw_prog = self._prog_edit.text().strip()
             if not raw_prog:
-                QMessageBox.warning(
+                show_warning_message(
                     self,
                     "Programa requerido",
                     "Selecciona un ejecutable o script para este atajo.",
@@ -547,17 +557,15 @@ class ShortcutDialog(QDialog):
             except OSError:
                 exists_ok = False
             if not exists_ok:
-                ans = QMessageBox.question(
+                if not ask_question_message(
                     self,
                     "Programa no encontrado",
                     (
                         f"El programa '{raw_prog}' no existe en este momento.\n\n"
                         "¿Deseas guardar el atajo de todos modos?"
                     ),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if ans != QMessageBox.StandardButton.Yes:
+                    default_yes=False,
+                ):
                     self._prog_edit.setFocus()
                     return
             destination_clean = str(prog_path) if prog_path.is_absolute() else raw_prog

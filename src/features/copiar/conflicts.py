@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Callable
 
 from src.config.models import ActionType
+from src.shared.io_engine.file_locks import (
+    FileLockAction,
+    FileLockInfo,
+    FileLockResolver,
+)
 
 MTIME_TOLERANCE_SECONDS = 1.0
 
@@ -201,6 +206,9 @@ __all__ = [
     "ConflictDecision",
     "ConflictInfo",
     "ConflictResolver",
+    "FileLockAction",
+    "FileLockInfo",
+    "FileLockResolver",
     "ResolvedConflictEffect",
     "build_conflict_info",
     "evaluate_conflict_policy",

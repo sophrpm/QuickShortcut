@@ -2,7 +2,7 @@
 ; Compilar con: iscc installer\QuickShortcut.iss
 
 #define MyAppName "QuickShortcut"
-#define MyAppVersion "1.1.2"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "QuickShortcut"
 #define MyAppURL "https://tudominio.com"
 #define MyAppExeName "QuickShortcut.exe"

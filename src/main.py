@@ -10,7 +10,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from src import __version__
 from src.app import (
@@ -22,6 +22,7 @@ from src.app import (
     release_mutex,
 )
 from src.features.sistema import is_running_as_admin, set_startup_enabled
+from src.ui.components.positioning import show_info_message
 from src.ui.tray_icon import APP_NAME, load_tray_qicon
 from src.utils.logger import get_logger, setup_logging
 
@@ -41,7 +42,7 @@ def main() -> int:
 
     mutex_handle = acquire_single_instance_mutex()
     if mutex_handle is None:
-        QMessageBox.information(
+        show_info_message(
             None,
             APP_NAME,
             (

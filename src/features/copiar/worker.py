@@ -21,11 +21,13 @@ from src.features.copiar.models import (
 from src.features.copiar.planner import resolve_collision
 from src.shared.io_engine import (
     LARGE_FILE_THRESHOLD_BYTES,
+    FileLockResolver,
     IOTransferCancelledError,
     ProgressTracker,
     clear_readonly_attribute,
     fast_copy_file,
     run_tiered_batch,
+    run_with_lock_retry,
     to_long_path,
 )
 from src.utils.logger import get_logger
@@ -116,6 +118,10 @@ def rollback_pre_renames(applied: list[tuple[Path, Path]]) -> None:
 def apply_pre_renames(
     pre_renames: list[tuple[Path, Path]],
     report: TransferReport,
+    *,
+    cancel_event: threading.Event | None = None,
+    lock_resolver: FileLockResolver | None = None,
+    operation_label: str = "Renombrar destino",
 ) -> list[tuple[Path, Path]] | None:
     """Apply deferred destination target renames; returns applied pairs or None on error."""
     applied: list[tuple[Path, Path]] = []
@@ -130,9 +136,19 @@ def apply_pre_renames(
             else backup_dst
         )
         try:
-            existing_dst.rename(final_backup)
+            run_with_lock_retry(
+                lambda src_p=existing_dst, dst_p=final_backup: src_p.rename(dst_p),
+                target_path=existing_dst,
+                operation_label=operation_label,
+                lock_resolver=lock_resolver,
+                cancel_event=cancel_event,
+            )
             applied.append((existing_dst, final_backup))
             logger.info("Renamed existing target '%s' -> '%s'", existing_dst, final_backup)
+        except IOTransferCancelledError:
+            rollback_pre_renames(applied)
+            report.cancelled = True
+            return None
         except OSError as exc:
             rollback_pre_renames(applied)
             report.errors.append(format_file_error(existing_dst, exc))
@@ -147,21 +163,40 @@ def execute_copy_item(
     cancel_event: threading.Event | None,
     worker_count: int,
     report: TransferReport,
+    lock_resolver: FileLockResolver | None = None,
 ) -> bool:
     """Copy a file or folder tree using tiered parallel small-file + unbuffered large-file I/O.
 
     Returns True if the copy phase completed with zero errors and was not cancelled.
     """
+    op_label = action.display_label
+
     # Apply deferred destination target renames (RENAME_TARGET / RENAME_OLDER_TARGET)
     # before writing new files so planning never mutates disk on cancel or ENOSPC.
-    applied_renames = apply_pre_renames(item.pre_renames, report)
+    applied_renames = apply_pre_renames(
+        item.pre_renames,
+        report,
+        cancel_event=cancel_event,
+        lock_resolver=lock_resolver,
+        operation_label=op_label,
+    )
     if applied_renames is None:
         return False
 
     staged_old: Path | None = None
     if item.replace_existing_dir and item.target.exists():
         try:
-            staged_old = stage_existing_dir_for_replace(item.target)
+            staged_old = run_with_lock_retry(
+                lambda: stage_existing_dir_for_replace(item.target),
+                target_path=item.target,
+                operation_label=op_label,
+                lock_resolver=lock_resolver,
+                cancel_event=cancel_event,
+            )
+        except IOTransferCancelledError:
+            rollback_pre_renames(applied_renames)
+            report.cancelled = True
+            return False
         except OSError as exc:
             rollback_pre_renames(applied_renames)
             report.errors.append(format_file_error(item.target, exc))
@@ -207,15 +242,22 @@ def execute_copy_item(
             name = src_f.name
             is_large = f_size >= LARGE_FILE_THRESHOLD_BYTES
             try:
-                fast_copy_file(
-                    str(src_f),
-                    str(dst_f),
-                    size_hint=f_size,
-                    fail_if_exists=not allow_overwrite,
+                run_with_lock_retry(
+                    lambda: fast_copy_file(
+                        str(src_f),
+                        str(dst_f),
+                        size_hint=f_size,
+                        fail_if_exists=not allow_overwrite,
+                        cancel_event=cancel_event,
+                        on_bytes=(lambda delta, n=name: tracker.add_bytes(delta, n))
+                        if is_large
+                        else None,
+                    ),
+                    target_path=dst_f if dst_f.exists() else src_f,
+                    secondary_path=src_f if dst_f.exists() else dst_f,
+                    operation_label=op_label,
+                    lock_resolver=lock_resolver,
                     cancel_event=cancel_event,
-                    on_bytes=(lambda delta, n=name: tracker.add_bytes(delta, n))
-                    if is_large
-                    else None,
                 )
                 tracker.complete_file(name, bytes_delta=0 if is_large else f_size)
             except IOTransferCancelledError:
@@ -260,7 +302,16 @@ def execute_copy_item(
 
     if staged_old is not None:
         try:
-            remove_tree_robust(staged_old)
+            run_with_lock_retry(
+                lambda: remove_tree_robust(staged_old),
+                target_path=staged_old,
+                operation_label=op_label,
+                lock_resolver=lock_resolver,
+                cancel_event=cancel_event,
+            )
+        except IOTransferCancelledError:
+            report.cancelled = True
+            return False
         except OSError as exc:
             logger.error("Failed removing staged replaced dir %s: %s", staged_old, exc)
             report.errors.append(format_file_error(item.target, exc))

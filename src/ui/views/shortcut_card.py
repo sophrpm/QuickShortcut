@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -22,21 +21,21 @@ from src.shared.hotkeys import format_hotkey_display
 from src.ui.components import (
     AnimatedToggleSwitch,
     ElidedPathLabel,
-    apply_subtle_shadow,
+    show_warning_message,
 )
 from src.ui.theme import create_vector_icon
 
 ACTION_VISUALS: dict[ActionType, tuple[str, str]] = {
-    ActionType.MOVE: ("⇄  Mover", "move_bg"),
-    ActionType.COPY: ("❐  Copiar", "copy_bg"),
-    ActionType.CREATE_FOLDER: ("📁  Crear dir", "folder_bg"),
-    ActionType.SYNC_FOLDERS: ("🔄  Syncer", "sync_bg"),
-    ActionType.RUN_PROGRAM: ("▶  Programa", "program_bg"),
-    ActionType.CLOSE_WINDOW: ("✕  Cerrar", "window_bg"),
-    ActionType.SYSTEM_RESTART: ("↻  Reiniciar", "power_bg"),
-    ActionType.SYSTEM_SHUTDOWN: ("⏻  Apagar", "power_bg"),
-    ActionType.SYSTEM_SLEEP: ("☾  Suspender", "lock_bg"),
-    ActionType.SYSTEM_LOCK: ("🔒  Bloquear", "lock_bg"),
+    ActionType.MOVE: ("Mover", "move_bg"),
+    ActionType.COPY: ("Copiar", "copy_bg"),
+    ActionType.CREATE_FOLDER: ("Crear dir", "folder_bg"),
+    ActionType.SYNC_FOLDERS: ("Syncer", "sync_bg"),
+    ActionType.RUN_PROGRAM: ("Programa", "program_bg"),
+    ActionType.CLOSE_WINDOW: ("Cerrar", "window_bg"),
+    ActionType.SYSTEM_RESTART: ("Reiniciar", "power_bg"),
+    ActionType.SYSTEM_SHUTDOWN: ("Apagar", "power_bg"),
+    ActionType.SYSTEM_SLEEP: ("Suspender", "lock_bg"),
+    ActionType.SYSTEM_LOCK: ("Bloquear", "lock_bg"),
 }
 
 
@@ -78,14 +77,13 @@ def build_shortcut_card(
     card.setObjectName("ShortcutCard")
     card.setProperty("inactive", "true" if not is_enabled else "false")
     card.setProperty("conflict", "true" if conflict_msg else "false")
-    apply_subtle_shadow(card, p, is_dark)
 
     grid = QGridLayout(card)
-    grid.setContentsMargins(14, 10, 14, 10)
+    grid.setContentsMargins(12, 8, 12, 8)
     grid.setHorizontalSpacing(10)
-    grid.setColumnMinimumWidth(0, 96)
-    grid.setColumnMinimumWidth(1, 184)
-    grid.setColumnMinimumWidth(2, 108)
+    grid.setColumnMinimumWidth(0, 92)
+    grid.setColumnMinimumWidth(1, 176)
+    grid.setColumnMinimumWidth(2, 96)
     grid.setColumnStretch(3, 1)
 
     # Col 0: Active Switch + State Label
@@ -96,8 +94,8 @@ def build_shortcut_card(
         on_color=p["switch_on"],
         off_color=p["switch_off"],
         thumb_color=p["switch_thumb"],
-        width=38,
-        height=20,
+        width=36,
+        height=19,
         tooltip="Activar o pausar este atajo sin eliminarlo",
     )
     active_sw.toggled_value.connect(lambda val, sid=shortcut.id: on_toggle_enabled(sid, val))
@@ -105,7 +103,7 @@ def build_shortcut_card(
 
     state_lbl = QLabel("Activo" if is_enabled else "Inactivo")
     state_lbl.setStyleSheet(
-        f"font-size: 8.5pt; font-weight: {'600' if is_enabled else '400'};"
+        f"font-size: 8.5pt; font-weight: {'500' if is_enabled else '400'};"
         f"color: {p['fg'] if is_enabled else p['dim_fg']};"
     )
     col0.addWidget(state_lbl)
@@ -114,32 +112,33 @@ def build_shortcut_card(
 
     # Col 1: Uniform-Width Centered Hotkey Badge
     display_hotkey = format_hotkey_display(shortcut.hotkey)
-    if conflict_msg:
-        display_hotkey = f"⚠ {display_hotkey}"
-    hotkey_btn = QPushButton(display_hotkey)
-    hotkey_btn.setFixedHeight(32)
-    hotkey_btn.setMinimumWidth(180)
+    warn_col = p.get("warning", p["accent"])
+    warn_soft = p.get("warning_soft", p["accent_soft"])
+    warn_border = p.get("warning_border", p["accent_border"])
+    hotkey_btn = QPushButton(f"! {display_hotkey}" if conflict_msg else display_hotkey)
+    hotkey_btn.setFixedHeight(30)
+    hotkey_btn.setMinimumWidth(172)
     hk_bg = (
-        p["accent_soft"]
+        warn_soft
         if conflict_msg
         else (p["badge_bg"] if is_enabled else p["inactive_badge_bg"])
     )
     hk_fg = (
-        p["accent"]
+        warn_col
         if conflict_msg
         else (p["badge_fg"] if is_enabled else p["inactive_badge_fg"])
     )
-    hk_border = p["accent"] if conflict_msg else p["badge_border"]
+    hk_border = warn_border if conflict_msg else p["badge_border"]
     hotkey_btn.setStyleSheet(
         f"background-color: {hk_bg}; color: {hk_fg}; border: 1px solid {hk_border};"
-        "border-radius: 9px; font-family: 'Consolas', monospace; font-size: 9pt;"
-        "font-weight: 700; padding: 0px 10px;"
+        "border-radius: 5px; font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 8.8pt;"
+        "font-weight: 600; padding: 0px 8px;"
     )
     if conflict_msg:
         hotkey_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         hotkey_btn.setToolTip(conflict_msg)
         hotkey_btn.clicked.connect(
-            lambda _c=False, msg=conflict_msg: QMessageBox.warning(
+            lambda _c=False, msg=conflict_msg: show_warning_message(
                 parent, "Conflicto de atajo global", msg
             )
         )
@@ -147,31 +146,34 @@ def build_shortcut_card(
         hotkey_btn.setToolTip("Combinación global registrada")
     grid.addWidget(hotkey_btn, 0, 1, Qt.AlignmentFlag.AlignVCenter)
 
-    # Col 2: Action Mode Pill / Direct Mover↔Copiar Toggle
-    label_text, bg_key = ACTION_VISUALS[shortcut.action]
-    pill_bg = p[bg_key] if is_enabled else p["inactive_badge_bg"]
-    pill_fg = "#FFFFFF" if is_enabled else p["inactive_badge_fg"]
+    # Col 2: Restrained Action Mode Pill / Direct Mover↔Copiar Toggle
+    label_text, _bg_key = ACTION_VISUALS[shortcut.action]
     if shortcut.action.is_file_action:
-        hover_key = "move_hover" if shortcut.action is ActionType.MOVE else "copy_hover"
-        pill_hover = p[hover_key] if is_enabled else p["hover"]
-        mode_widget: QWidget = QPushButton(label_text)
-        mode_widget.setFixedSize(106, 32)
+        pill_bg = p["accent_soft"] if is_enabled else p["inactive_badge_bg"]
+        pill_fg = p["accent"] if is_enabled else p["inactive_badge_fg"]
+        pill_border = p["accent_border"] if is_enabled else p["border"]
+        pill_hover = p["accent"] if is_enabled else p["hover"]
+        pill_hover_fg = "#FFFFFF" if is_enabled else p["fg"]
+        mode_widget: QWidget = QPushButton(f"⇄ {label_text}")
+        mode_widget.setFixedSize(94, 30)
         mode_widget.setCursor(Qt.CursorShape.PointingHandCursor)
         mode_widget.setToolTip("Haz clic para alternar entre Mover y Copiar")
         mode_widget.setStyleSheet(
-            f"QPushButton {{ background-color: {pill_bg}; color: {pill_fg}; border: none;"
-            "border-radius: 9px; font-size: 8.5pt; font-weight: 600; }}"
-            f"QPushButton:hover {{ background-color: {pill_hover}; }}"
+            f"QPushButton {{ background-color: {pill_bg}; color: {pill_fg}; "
+            f"border: 1px solid {pill_border}; border-radius: 5px; font-size: 8.5pt; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {pill_hover}; color: {pill_hover_fg}; border-color: {pill_hover}; }}"
         )
         mode_widget.clicked.connect(lambda _c=False, sid=shortcut.id: on_toggle_action(sid))  # type: ignore[attr-defined]
     else:
+        pill_bg = p["surface_alt"] if is_enabled else p["inactive_badge_bg"]
+        pill_fg = p["fg"] if is_enabled else p["inactive_badge_fg"]
         lbl = QLabel(label_text)
-        lbl.setFixedSize(106, 32)
+        lbl.setFixedSize(94, 30)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl.setToolTip(shortcut.action.description)
         lbl.setStyleSheet(
-            f"background-color: {pill_bg}; color: {pill_fg}; border: none;"
-            "border-radius: 9px; font-size: 8.5pt; font-weight: 600;"
+            f"background-color: {pill_bg}; color: {pill_fg}; border: 1px solid {p['border']};"
+            "border-radius: 5px; font-size: 8.5pt; font-weight: 500;"
         )
         mode_widget = lbl
     grid.addWidget(mode_widget, 0, 2, Qt.AlignmentFlag.AlignVCenter)
@@ -179,7 +181,7 @@ def build_shortcut_card(
     # Col 3: Flexible Recessed Path Box with ElidedPathLabel + Auto Full Tooltip
     path_box = QFrame()
     path_box.setObjectName("PathBox")
-    path_box.setFixedHeight(34)
+    path_box.setFixedHeight(32)
     pb_row = QHBoxLayout(path_box)
     pb_row.setContentsMargins(10, 0, 10, 0)
     pb_row.setSpacing(7)
@@ -194,9 +196,9 @@ def build_shortcut_card(
         )
     )
     lead_icon = QLabel()
-    lead_icon.setFixedSize(15, 15)
+    lead_icon.setFixedSize(14, 14)
     lead_icon.setPixmap(
-        create_vector_icon(icon_kind, p["muted"] if is_enabled else p["dim_fg"], 15).pixmap(15, 15)
+        create_vector_icon(icon_kind, p["muted"] if is_enabled else p["dim_fg"], 14).pixmap(14, 14)
     )
     pb_row.addWidget(lead_icon)
 
@@ -207,8 +209,8 @@ def build_shortcut_card(
         and not shortcut.ask_destination
         and not target_exists_safely(shortcut)
     ):
-        full_text = f"⚠ {full_text} (no disponible)"
-        text_color = p["accent"] if is_enabled else p["dim_fg"]
+        full_text = f"{full_text} (no disponible)"
+        text_color = warn_col if is_enabled else p["dim_fg"]
     elif shortcut.ask_destination:
         text_color = p["accent"] if is_enabled else p["dim_fg"]
 

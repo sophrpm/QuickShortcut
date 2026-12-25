@@ -1,4 +1,4 @@
-"""Animated reusable Qt 6 controls (brand orb, toggle switch, sidebar nav, elided label)."""
+"""Minimalist reusable Qt 6 controls (geometric brand mark, Fluent toggle, sidebar nav, elided label)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from PySide6.QtCore import (
     QPointF,
     QPropertyAnimation,
     QRectF,
-    QSize,
     Qt,
     Signal,
 )
@@ -16,14 +15,12 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
-    QLinearGradient,
     QPainter,
+    QPainterPath,
     QPen,
-    QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
-    QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect,
     QLabel,
     QPushButton,
@@ -34,41 +31,73 @@ from PySide6.QtWidgets import (
 
 from src.ui.theme.icons import create_vector_icon
 
-class BrandOrbWidget(QWidget):
-    """Smooth radial-gradient sapphire orb logo drawn with Qt Antialiasing."""
 
-    def __init__(self, size: int = 34, parent: QWidget | None = None) -> None:
+class BrandOrbWidget(QWidget):
+    """Flat, crisp geometric QuickShortcut monogram mark (zero radial glow or gradients)."""
+
+    def __init__(
+        self,
+        size: int = 30,
+        accent_color: str = "#0067C0",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._accent = QColor(accent_color)
         self.setFixedSize(size, size)
+
+    def set_accent(self, color: str) -> None:
+        """Update accent color when switching Light/Dark theme."""
+        self._accent = QColor(color)
+        self.update()
 
     def paintEvent(self, _event: object) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w = float(self.width())
-        grad = QRadialGradient(QPointF(w * 0.35, w * 0.30), w * 0.65)
-        grad.setColorAt(0.0, QColor("#DBEAFE"))
-        grad.setColorAt(0.35, QColor("#60A5FA"))
-        grad.setColorAt(0.75, QColor("#2563EB"))
-        grad.setColorAt(1.0, QColor("#1E3A8A"))
+        h = float(self.height())
+
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(grad)
-        painter.drawEllipse(QRectF(1.5, 1.5, w - 3.0, w - 3.0))
+        painter.setBrush(self._accent)
+        painter.drawRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), 6.0, 6.0)
+
+        # Crisp geometric double-chevron shortcut mark
+        pen = QPen(
+            QColor("#FFFFFF"),
+            max(1.7, w * 0.065),
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        path = QPainterPath()
+        path.moveTo(w * 0.30, h * 0.32)
+        path.lineTo(w * 0.48, h * 0.50)
+        path.lineTo(w * 0.30, h * 0.68)
+        painter.drawPath(path)
+
+        path2 = QPainterPath()
+        path2.moveTo(w * 0.52, h * 0.32)
+        path2.lineTo(w * 0.70, h * 0.50)
+        path2.lineTo(w * 0.52, h * 0.68)
+        painter.drawPath(path2)
         painter.end()
 
 
 class AnimatedToggleSwitch(QAbstractButton):
-    """Hardware-smooth animated pill toggle switch using ``QPropertyAnimation``."""
+    """Crisp Fluent-style pill toggle switch with subtle 140ms transition."""
 
     toggled_value = Signal(bool)
 
     def __init__(
         self,
         checked: bool = False,
-        on_color: str = "#2563EB",
-        off_color: str = "#C2D3EA",
+        on_color: str = "#0067C0",
+        off_color: str = "#D1D1D8",
         thumb_color: str = "#FFFFFF",
-        width: int = 42,
-        height: int = 22,
+        width: int = 38,
+        height: int = 20,
         tooltip: str = "",
         parent: QWidget | None = None,
     ) -> None:
@@ -86,7 +115,7 @@ class AnimatedToggleSwitch(QAbstractButton):
         self._offset: float = 1.0 if checked else 0.0
 
         self._anim = QPropertyAnimation(self, b"thumb_offset", self)
-        self._anim.setDuration(170)
+        self._anim.setDuration(140)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         self.clicked.connect(self._handle_click)
@@ -155,7 +184,7 @@ class AnimatedToggleSwitch(QAbstractButton):
 
 
 class SidebarNavButton(QPushButton):
-    """Animated sidebar navigation pill with left blue accent bar, icon, label, and badge."""
+    """Minimalist Windows 11 NavigationView sidebar item with 3px left indicator and tabular count."""
 
     def __init__(
         self,
@@ -173,7 +202,7 @@ class SidebarNavButton(QPushButton):
         self._badge_count: int | None = None
         self._hovered = False
 
-        self.setFixedHeight(40)
+        self.setFixedHeight(34)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setToolTip(label)
@@ -213,40 +242,39 @@ class SidebarNavButton(QPushButton):
         rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
 
         if self._active:
-            painter.setBrush(QColor(p["accent_soft"]))
-            painter.setPen(QPen(QColor(p["accent_border"]), 1.0))
-            painter.drawRoundedRect(rect, 10.0, 10.0)
-            # Crisp left accent indicator bar
+            painter.setBrush(QColor(p["hover"]))
             painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect, 6.0, 6.0)
+            # Crisp 3px Windows 11 left accent indicator bar
             painter.setBrush(QColor(p["accent"]))
-            painter.drawRoundedRect(QRectF(2.5, 8.0, 4.0, self.height() - 16.0), 2.0, 2.0)
+            painter.drawRoundedRect(QRectF(2.0, 8.0, 3.0, self.height() - 16.0), 1.5, 1.5)
             icon_color = p["accent"]
             text_color = p["fg"]
         elif self._hovered:
             painter.setBrush(QColor(p["hover"]))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(rect, 10.0, 10.0)
-            icon_color = p["accent"]
+            painter.drawRoundedRect(rect, 6.0, 6.0)
+            icon_color = p["fg"]
             text_color = p["fg"]
         else:
             icon_color = p["muted"]
             text_color = p["muted"]
 
-        icon = create_vector_icon(self._icon_name, icon_color, size=18)
+        icon = create_vector_icon(self._icon_name, icon_color, size=16)
         if self._collapsed:
-            icon_x = int((self.width() - 18) / 2)
-            icon_y = int((self.height() - 18) / 2)
-            icon.paint(painter, icon_x, icon_y, 18, 18)
+            icon_x = int((self.width() - 16) / 2)
+            icon_y = int((self.height() - 16) / 2)
+            icon.paint(painter, icon_x, icon_y, 16, 16)
         else:
-            icon.paint(painter, 14, int((self.height() - 18) / 2), 18, 18)
+            icon.paint(painter, 12, int((self.height() - 16) / 2), 16, 16)
 
-            font = QFont("Segoe UI", 9)
+            font = QFont("Segoe UI Variable Text", 9)
             font.setWeight(QFont.Weight.DemiBold if self._active else QFont.Weight.Normal)
             painter.setFont(font)
             painter.setPen(QColor(text_color))
 
-            right_reserve = 38 if (self._badge_count is not None and self._badge_count > 0) else 10
-            text_rect = QRectF(40, 0, max(20, self.width() - 40 - right_reserve), self.height())
+            right_reserve = 32 if (self._badge_count is not None and self._badge_count > 0) else 8
+            text_rect = QRectF(36, 0, max(20, self.width() - 36 - right_reserve), self.height())
             painter.drawText(
                 text_rect,
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -254,14 +282,11 @@ class SidebarNavButton(QPushButton):
             )
 
             if self._badge_count is not None and self._badge_count > 0:
-                badge_rect = QRectF(self.width() - 34, 10, 26, self.height() - 20)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(p["surface"] if self._active else p["surface_alt"]))
-                painter.drawRoundedRect(badge_rect, 9.0, 9.0)
-                b_font = QFont("Segoe UI", 8)
-                b_font.setWeight(QFont.Weight.DemiBold)
+                badge_rect = QRectF(self.width() - 30, 7, 22, self.height() - 14)
+                b_font = QFont("Segoe UI Variable Text", 8)
+                b_font.setWeight(QFont.Weight.DemiBold if self._active else QFont.Weight.Normal)
                 painter.setFont(b_font)
-                painter.setPen(QColor(p["accent"] if self._active else p["muted"]))
+                painter.setPen(QColor(p["fg"] if self._active else p["dim_fg"]))
                 painter.drawText(
                     badge_rect,
                     Qt.AlignmentFlag.AlignCenter,
@@ -301,7 +326,7 @@ class ElidedPathLabel(QLabel):
 
 
 class AnimatedStackedWidget(QStackedWidget):
-    """``QStackedWidget`` providing a smooth opacity fade-in on view changes."""
+    """``QStackedWidget`` providing a fast, restrained 120ms fade-in on view changes."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -315,8 +340,8 @@ class AnimatedStackedWidget(QStackedWidget):
         effect = QGraphicsOpacityEffect(widget)
         widget.setGraphicsEffect(effect)
         anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(150)
-        anim.setStartValue(0.35)
+        anim.setDuration(120)
+        anim.setStartValue(0.6)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         anim.finished.connect(lambda: widget.setGraphicsEffect(None))
@@ -324,14 +349,6 @@ class AnimatedStackedWidget(QStackedWidget):
         anim.start()
 
 
-def apply_subtle_shadow(widget: QWidget, palette: dict[str, str], is_dark: bool) -> None:
-    """Attach a light elevation shadow to cards in Light Mode."""
-    if is_dark:
-        widget.setGraphicsEffect(None)
-        return
-    shadow = QGraphicsDropShadowEffect(widget)
-    shadow.setBlurRadius(14)
-    shadow.setOffset(0, 2)
-    shadow.setColor(QColor(palette["shadow"]))
-    widget.setGraphicsEffect(shadow)
-
+def apply_subtle_shadow(widget: QWidget, _palette: dict[str, str], _is_dark: bool) -> None:
+    """Keep flat surface cards shadow-free (structural separation via 1px hairline borders)."""
+    widget.setGraphicsEffect(None)

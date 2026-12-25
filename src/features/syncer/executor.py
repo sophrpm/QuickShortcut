@@ -31,6 +31,7 @@ from src.features.syncer.state_db import SyncStateDatabase
 from src.shared.io_engine import (
     KERNEL32,
     LARGE_FILE_THRESHOLD_BYTES,
+    FileLockResolver,
     IOTransferCancelledError,
     clear_readonly_attribute,
     expand_syncer_macros,
@@ -39,6 +40,7 @@ from src.shared.io_engine import (
     fast_move_file,
     map_win32_error,
     run_tiered_batch,
+    run_with_lock_retry,
     to_long_path,
 )
 from src.shared.io_engine.win32_api import ERROR_ACCESS_DENIED, MOVEFILE_REPLACE_EXISTING
@@ -189,6 +191,7 @@ def execute_sync(
     progress_callback: Callable[[SyncProgress], None] | None = None,
     cancel_event: threading.Event | None = None,
     db_dir: Path | None = None,
+    lock_resolver: FileLockResolver | None = None,
 ) -> SyncExecutionReport:
     """Execute all checked actionable ``SyncItem`` entries using tiered 200-300+ MB/s Win32 I/O."""
     start = time.monotonic()
@@ -362,17 +365,24 @@ def execute_sync(
         ver_added = 0
 
         if act is SyncAction.COPY_RIGHT:
-            copy_file_fast(
-                l_str,
-                r_str,
-                overwrite_existing=False,
-                size_hint=item.left_size,
-                symlink_as_link=symlink_as_link,
-                is_symlink=item.is_symlink,
-                verify=verify_copies,
-                fail_safe=fail_safe,
+            run_with_lock_retry(
+                lambda: copy_file_fast(
+                    l_str,
+                    r_str,
+                    overwrite_existing=False,
+                    size_hint=item.left_size,
+                    symlink_as_link=symlink_as_link,
+                    is_symlink=item.is_symlink,
+                    verify=verify_copies,
+                    fail_safe=fail_safe,
+                    cancel_event=cancel_event,
+                    on_bytes=live_cb,
+                ),
+                target_path=l_str,
+                secondary_path=r_str,
+                operation_label="Sincronizar (Copiar)",
+                lock_resolver=lock_resolver,
                 cancel_event=cancel_event,
-                on_bytes=live_cb,
             )
             delta_b = 0 if is_large else item.left_size
             with counter_lock:
@@ -386,17 +396,24 @@ def execute_sync(
                     Path(r_str), item.rel_path, versioning_root, opts.versioning_naming, stamp
                 ):
                     ver_added = 1
-            copy_file_fast(
-                l_str,
-                r_str,
-                overwrite_existing=True,
-                size_hint=item.left_size,
-                symlink_as_link=symlink_as_link,
-                is_symlink=item.is_symlink,
-                verify=verify_copies,
-                fail_safe=fail_safe,
+            run_with_lock_retry(
+                lambda: copy_file_fast(
+                    l_str,
+                    r_str,
+                    overwrite_existing=True,
+                    size_hint=item.left_size,
+                    symlink_as_link=symlink_as_link,
+                    is_symlink=item.is_symlink,
+                    verify=verify_copies,
+                    fail_safe=fail_safe,
+                    cancel_event=cancel_event,
+                    on_bytes=live_cb,
+                ),
+                target_path=r_str,
+                secondary_path=l_str,
+                operation_label="Sincronizar (Actualizar)",
+                lock_resolver=lock_resolver,
                 cancel_event=cancel_event,
-                on_bytes=live_cb,
             )
             delta_b = 0 if is_large else item.left_size
             with counter_lock:
@@ -411,16 +428,23 @@ def execute_sync(
                     Path(r_str), item.rel_path, versioning_root, opts.versioning_naming, stamp
                 ):
                     ver_added = 1
-            move_file_fast(
-                l_str,
-                r_str,
-                same_drive=_is_same_drive_pair(item.left_root, item.right_root),
-                overwrite_existing=item.right_exists,
-                size_hint=item.left_size,
-                verify=verify_copies,
-                fail_safe=fail_safe,
+            run_with_lock_retry(
+                lambda: move_file_fast(
+                    l_str,
+                    r_str,
+                    same_drive=_is_same_drive_pair(item.left_root, item.right_root),
+                    overwrite_existing=item.right_exists,
+                    size_hint=item.left_size,
+                    verify=verify_copies,
+                    fail_safe=fail_safe,
+                    cancel_event=cancel_event,
+                    on_bytes=live_cb,
+                ),
+                target_path=l_str,
+                secondary_path=r_str,
+                operation_label="Sincronizar (Mover)",
+                lock_resolver=lock_resolver,
                 cancel_event=cancel_event,
-                on_bytes=live_cb,
             )
             delta_b = 0 if is_large else item.left_size
             with counter_lock:
@@ -430,17 +454,24 @@ def execute_sync(
                 items_done += 1
                 _emit_progress(item.rel_path)
         elif act is SyncAction.COPY_LEFT:
-            copy_file_fast(
-                r_str,
-                l_str,
-                overwrite_existing=False,
-                size_hint=item.right_size,
-                symlink_as_link=symlink_as_link,
-                is_symlink=item.is_symlink,
-                verify=verify_copies,
-                fail_safe=fail_safe,
+            run_with_lock_retry(
+                lambda: copy_file_fast(
+                    r_str,
+                    l_str,
+                    overwrite_existing=False,
+                    size_hint=item.right_size,
+                    symlink_as_link=symlink_as_link,
+                    is_symlink=item.is_symlink,
+                    verify=verify_copies,
+                    fail_safe=fail_safe,
+                    cancel_event=cancel_event,
+                    on_bytes=live_cb,
+                ),
+                target_path=r_str,
+                secondary_path=l_str,
+                operation_label="Sincronizar (Copiar)",
+                lock_resolver=lock_resolver,
                 cancel_event=cancel_event,
-                on_bytes=live_cb,
             )
             delta_b = 0 if is_large else item.right_size
             with counter_lock:
@@ -454,17 +485,24 @@ def execute_sync(
                     Path(l_str), item.rel_path, versioning_root, opts.versioning_naming, stamp
                 ):
                     ver_added = 1
-            copy_file_fast(
-                r_str,
-                l_str,
-                overwrite_existing=True,
-                size_hint=item.right_size,
-                symlink_as_link=symlink_as_link,
-                is_symlink=item.is_symlink,
-                verify=verify_copies,
-                fail_safe=fail_safe,
+            run_with_lock_retry(
+                lambda: copy_file_fast(
+                    r_str,
+                    l_str,
+                    overwrite_existing=True,
+                    size_hint=item.right_size,
+                    symlink_as_link=symlink_as_link,
+                    is_symlink=item.is_symlink,
+                    verify=verify_copies,
+                    fail_safe=fail_safe,
+                    cancel_event=cancel_event,
+                    on_bytes=live_cb,
+                ),
+                target_path=l_str,
+                secondary_path=r_str,
+                operation_label="Sincronizar (Actualizar)",
+                lock_resolver=lock_resolver,
                 cancel_event=cancel_event,
-                on_bytes=live_cb,
             )
             delta_b = 0 if is_large else item.right_size
             with counter_lock:
@@ -514,20 +552,35 @@ def execute_sync(
                     else _join_win(item.right_root, item.rel_path)
                 )
                 if not item.is_dir and opts.deletion_mode is DeletionMode.PERMANENT:
-                    fast_delete_file(target_str)
+                    run_with_lock_retry(
+                        lambda ts=target_str: fast_delete_file(ts),
+                        target_path=target_str,
+                        operation_label="Sincronizar (Eliminar)",
+                        lock_resolver=lock_resolver,
+                        cancel_event=cancel_event,
+                    )
                     versioned = False
                 else:
-                    versioned = delete_path(
-                        Path(target_str),
-                        item.rel_path,
-                        opts.deletion_mode,
-                        versioning_root,
-                        opts.versioning_naming,
-                        stamp,
+                    versioned = run_with_lock_retry(
+                        lambda ts=target_str, rp=item.rel_path: delete_path(
+                            Path(ts),
+                            rp,
+                            opts.deletion_mode,
+                            versioning_root,
+                            opts.versioning_naming,
+                            stamp,
+                        ),
+                        target_path=target_str,
+                        operation_label="Sincronizar (Eliminar)",
+                        lock_resolver=lock_resolver,
+                        cancel_event=cancel_event,
                     )
                 report.deleted += 1
                 if versioned:
                     report.versioned += 1
+            except IOTransferCancelledError:
+                report.cancelled = True
+                break
             except OSError as exc:
                 failed_items.add(id(item))
                 report.errors.append(f"{item.rel_path}: {exc.strerror or exc}")

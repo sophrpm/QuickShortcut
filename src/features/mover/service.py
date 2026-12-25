@@ -8,24 +8,33 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from src.config.models import ActionType
-from src.features.copiar.conflicts import ConflictAction, ConflictResolver
+from src.features.copiar.conflicts import ConflictAction, ConflictResolver, FileLockResolver
 from src.features.copiar.models import (
     TransferItemResult,
     TransferProgress,
     TransferReport,
 )
 from src.features.copiar.planner import resolve_collision
+from src.shared.io_engine import IOTransferCancelledError, run_with_lock_retry
 from src.utils.logger import get_logger
 
 logger = get_logger("features.mover.service")
 
 
-def undo_move_batch(items: Sequence[TransferItemResult]) -> TransferReport:
+def undo_move_batch(
+    items: Sequence[TransferItemResult],
+    *,
+    lock_resolver: FileLockResolver | None = None,
+    cancel_event: threading.Event | None = None,
+) -> TransferReport:
     """Safely restore items moved during a previous ``ActionType.MOVE`` batch."""
     first_parent = items[0].source.parent if items else Path(".")
     report = TransferReport(action=ActionType.MOVE, destination=first_parent)
 
     for item in items:
+        if cancel_event is not None and cancel_event.is_set():
+            report.cancelled = True
+            break
         moved_path = item.destination
         original_dir = item.source.parent
         try:
@@ -40,7 +49,13 @@ def undo_move_batch(items: Sequence[TransferItemResult]) -> TransferReport:
                 item.source.name,
                 is_dir=moved_path.is_dir(),
             )
-            shutil.move(str(moved_path), str(restore_target))
+            run_with_lock_retry(
+                lambda src_p=moved_path, dst_p=restore_target: shutil.move(str(src_p), str(dst_p)),
+                target_path=moved_path,
+                operation_label="Deshacer movimiento",
+                lock_resolver=lock_resolver,
+                cancel_event=cancel_event,
+            )
             was_renamed = restore_target.name != item.source.name
             report.succeeded.append(
                 TransferItemResult(
@@ -50,6 +65,9 @@ def undo_move_batch(items: Sequence[TransferItemResult]) -> TransferReport:
                 )
             )
             logger.info("UNDO MOVE '%s' -> '%s'", moved_path, restore_target)
+        except IOTransferCancelledError:
+            report.cancelled = True
+            break
         except PermissionError as exc:
             logger.error("Permission error undoing move for %s: %s", moved_path, exc)
             report.errors.append(
@@ -73,6 +91,7 @@ def execute_move(
     max_workers: int | None = None,
     conflict_resolver: ConflictResolver | None = None,
     default_conflict_action: ConflictAction = ConflictAction.RENAME,
+    lock_resolver: FileLockResolver | None = None,
 ) -> TransferReport:
     """Move selected files and folders to ``destination`` with O(1) same-drive rename."""
     from src.features.copiar.service import execute_transfer
@@ -86,6 +105,7 @@ def execute_move(
         max_workers=max_workers,
         conflict_resolver=conflict_resolver,
         default_conflict_action=default_conflict_action,
+        lock_resolver=lock_resolver,
     )
 
 
@@ -102,6 +122,7 @@ class MoveService:
         max_workers: int | None = None,
         conflict_resolver: ConflictResolver | None = None,
         default_conflict_action: ConflictAction = ConflictAction.RENAME,
+        lock_resolver: FileLockResolver | None = None,
     ) -> TransferReport:
         return execute_move(
             sources=sources,
@@ -111,7 +132,14 @@ class MoveService:
             max_workers=max_workers,
             conflict_resolver=conflict_resolver,
             default_conflict_action=default_conflict_action,
+            lock_resolver=lock_resolver,
         )
 
-    def undo(self, items: Sequence[TransferItemResult]) -> TransferReport:
-        return undo_move_batch(items)
+    def undo(
+        self,
+        items: Sequence[TransferItemResult],
+        *,
+        lock_resolver: FileLockResolver | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> TransferReport:
+        return undo_move_batch(items, lock_resolver=lock_resolver, cancel_event=cancel_event)

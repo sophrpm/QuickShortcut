@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMenu,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -37,8 +36,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.config.models import AppSettings
 from src import __version__
+from src.config.models import AppSettings
+from src.features.copiar.ui import FileInUseDialog
 from src.features.syncer import (
     CompareMode,
     DeletionMode,
@@ -62,8 +62,14 @@ from src.features.syncer import (
 from src.features.syncer.ui.options_dialog import _SyncOptionsDialog
 from src.features.syncer.ui.table_model import SyncTableModel
 from src.features.syncer.ui.widgets import _DragCheckTableView, _FolderPairRow
-from src.shared.io_engine import format_bytes, format_speed
+from src.shared.io_engine import FileLockAction, FileLockInfo, format_bytes, format_speed
 from src.ui import resolve_asset_path
+from src.ui.components import (
+    ask_question_message,
+    install_center_on_show,
+    show_info_message,
+    show_warning_message,
+)
 from src.ui.theme import apply_windows_titlebar_theme, build_stylesheet, create_vector_icon
 
 class _SyncWorkerSignals(QObject):
@@ -73,6 +79,7 @@ class _SyncWorkerSignals(QObject):
     batch_ready = Signal(object)
     compare_finished = Signal(object)
     sync_finished = Signal(object)
+    file_lock_requested = Signal(object, object)
     watch_change = Signal(str)
     watch_idle_trigger = Signal(str)
 
@@ -103,7 +110,7 @@ class SyncerWindow(QMainWindow):
         ),
         (
             "delete",
-            "🗑 A borrar",
+            "A borrar",
             (
                 "Filtro de vista: archivos marcados para eliminarse al sincronizar.\n"
                 "Modos que lo usan: Espejo (A → B), Bidireccional (A ⇄ B con base de datos) "
@@ -113,7 +120,7 @@ class SyncerWindow(QMainWindow):
         ),
         (
             "conflict",
-            "⚠ Conflictos",
+            "Conflictos",
             (
                 "Filtro de vista: conflictos que requieren tu decisión manual.\n"
                 "Modos que lo usan: Bidireccional (A ⇄ B), Personalizado (misma fecha/distinto tamaño) "
@@ -173,6 +180,7 @@ class SyncerWindow(QMainWindow):
         self._search_timer.timeout.connect(self._apply_table_filter)
 
         self._signals = _SyncWorkerSignals()
+        self._lock_prompt_mutex = threading.Lock()
         self._signals.progress.connect(self._on_worker_progress, Qt.ConnectionType.QueuedConnection)
         self._signals.batch_ready.connect(self._on_batch_ready, Qt.ConnectionType.QueuedConnection)
         self._signals.compare_finished.connect(
@@ -180,6 +188,9 @@ class SyncerWindow(QMainWindow):
         )
         self._signals.sync_finished.connect(
             self._on_sync_finished, Qt.ConnectionType.QueuedConnection
+        )
+        self._signals.file_lock_requested.connect(
+            self._prompt_file_lock_on_ui_thread, Qt.ConnectionType.QueuedConnection
         )
         self._signals.watch_change.connect(self._on_watch_change, Qt.ConnectionType.QueuedConnection)
         self._signals.watch_idle_trigger.connect(
@@ -199,6 +210,7 @@ class SyncerWindow(QMainWindow):
         self._build_ui()
         self._register_shortcuts()
         self.apply_theme(palette, is_dark)
+        install_center_on_show(self, once=True)
         self._refresh_profiles_list()
         self._add_pair_row("", "")
 
@@ -859,7 +871,7 @@ class SyncerWindow(QMainWindow):
     def _refresh_profiles_list(self) -> None:
         self._profiles_list.clear()
         for prof in self._profiles:
-            item = QListWidgetItem(f"🔄  {prof.name}")
+            item = QListWidgetItem(prof.name)
             item.setData(Qt.ItemDataRole.UserRole, prof.name)
             self._profiles_list.addItem(item)
 
@@ -868,13 +880,17 @@ class SyncerWindow(QMainWindow):
         default_name = (
             str(current_item.data(Qt.ItemDataRole.UserRole)) if current_item is not None else ""
         )
-        name, ok = QInputDialog.getText(
-            self,
-            "Guardar perfil de Syncer",
-            "Nombre del perfil:",
-            text=default_name,
-        )
-        name = name.strip()
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle("Guardar perfil de Syncer")
+        dlg.setLabelText("Nombre del perfil:")
+        dlg.setTextValue(default_name)
+        dlg.setOkButtonText("Guardar")
+        dlg.setCancelButtonText("Cancelar")
+        dlg.setStyleSheet(build_stylesheet(self._palette))
+        apply_windows_titlebar_theme(dlg, self._is_dark)
+        install_center_on_show(dlg)
+        ok = dlg.exec() == int(QDialog.DialogCode.Accepted)
+        name = dlg.textValue().strip()
         if not ok or not name:
             return
         profile = SyncProfile(
@@ -948,7 +964,7 @@ class SyncerWindow(QMainWindow):
                 dirs.append(right_res)
         unique_dirs = list(dict.fromkeys(dirs))
         if not unique_dirs:
-            QMessageBox.warning(
+            show_warning_message(
                 self,
                 "Sin carpetas válidas",
                 "Selecciona al menos una carpeta existente antes de activar Tiempo real.",
@@ -1060,7 +1076,7 @@ class SyncerWindow(QMainWindow):
             return
         pairs = [row.to_folder_pair() for row in self._pair_rows]
         if not any(p.left and p.right for p in pairs):
-            QMessageBox.warning(
+            show_warning_message(
                 self,
                 "Faltan carpetas",
                 "Selecciona al menos una Ruta A y una Ruta B antes de comparar.",
@@ -1119,7 +1135,7 @@ class SyncerWindow(QMainWindow):
         self._update_stats_bar()
 
         if result.errors:
-            QMessageBox.warning(
+            show_warning_message(
                 self,
                 "Avisos durante la comparación",
                 "\n".join(result.errors[:10]),
@@ -1134,6 +1150,36 @@ class SyncerWindow(QMainWindow):
                 if self._has_actionable_checked():
                     self._run_sync_items(result.items, skip_confirm=True)
 
+    def _prompt_file_lock_on_ui_thread(
+        self,
+        lock_info: FileLockInfo,
+        payload: dict[str, object],
+    ) -> None:
+        event: threading.Event = payload["event"]  # type: ignore[assignment]
+        try:
+            dlg = FileInUseDialog(
+                lock_info=lock_info,
+                palette=self._palette,
+                is_dark=self._is_dark,
+                parent=self if self.isVisible() else None,
+            )
+            dlg.exec()
+            payload["decision"] = dlg.decision
+        finally:
+            event.set()
+
+    def _request_file_lock_decision_sync(self, lock_info: FileLockInfo) -> FileLockAction:
+        with self._lock_prompt_mutex:
+            done_event = threading.Event()
+            payload: dict[str, object] = {
+                "event": done_event,
+                "decision": FileLockAction.CANCEL,
+            }
+            self._signals.file_lock_requested.emit(lock_info, payload)
+            done_event.wait()
+            decision = payload.get("decision")
+            return decision if isinstance(decision, FileLockAction) else FileLockAction.CANCEL
+
     def _start_sync(self) -> None:
         if self._busy or self._comparison is None:
             return
@@ -1143,7 +1189,7 @@ class SyncerWindow(QMainWindow):
         active = [it for it in target_items if it.included and it.action.is_actionable]
         if not active:
             if not skip_confirm:
-                QMessageBox.information(
+                show_info_message(
                     self,
                     "Syncer",
                     "No hay elementos marcados con acciones pendientes para sincronizar.",
@@ -1166,14 +1212,12 @@ class SyncerWindow(QMainWindow):
                 f"• Eliminar: {deletes:,} ({del_desc})\n\n"
                 "¿Deseas iniciar la sincronización?"
             )
-            reply = QMessageBox.question(
+            if not ask_question_message(
                 self,
                 "Confirmar sincronización — Syncer",
                 summary,
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
+                default_yes=True,
+            ):
                 return
 
         if self._watcher is not None:
@@ -1190,6 +1234,7 @@ class SyncerWindow(QMainWindow):
                 options=opts,
                 progress_callback=self._signals.progress.emit,
                 cancel_event=self._cancel_event,
+                lock_resolver=self._request_file_lock_decision_sync,
             )
             self._signals.sync_finished.emit(rep)
 
@@ -1212,9 +1257,9 @@ class SyncerWindow(QMainWindow):
         )
         if report.errors:
             msg += "\n\nErrores:\n" + "\n".join(report.errors[:8])
-            QMessageBox.warning(self, "Sincronización finalizada con avisos", msg)
+            show_warning_message(self, "Sincronización finalizada con avisos", msg)
         elif not self._realtime_auto_sync:
-            QMessageBox.information(self, "Sincronización completada", msg)
+            show_info_message(self, "Sincronización completada", msg)
 
         if self._on_sync_completed is not None:
             self._on_sync_completed(
@@ -1391,7 +1436,7 @@ class SyncerWindow(QMainWindow):
         preview_block = "\n".join(preview_lines)
 
         del_desc = self._options.deletion_mode.display_label
-        reply = QMessageBox.question(
+        if not ask_question_message(
             self,
             "Confirmar eliminación — Syncer",
             (
@@ -1399,10 +1444,8 @@ class SyncerWindow(QMainWindow):
                 f"{preview_block}\n\n"
                 f"Método configurado: {del_desc}"
             ),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
+            default_yes=False,
+        ):
             return
 
         deleted, errors = delete_sync_items_now(eligible, side, self._options)
@@ -1421,7 +1464,7 @@ class SyncerWindow(QMainWindow):
         self._update_stats_bar()
 
         if errors:
-            QMessageBox.warning(
+            show_warning_message(
                 self,
                 "Avisos al eliminar",
                 f"Se eliminaron {deleted} elemento(s).\n\nErrores:\n" + "\n".join(errors[:8]),

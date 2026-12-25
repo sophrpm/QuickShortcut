@@ -13,6 +13,8 @@ from src.features.copiar import (
     ConflictDecision,
     ConflictInfo,
     DestinationUnavailableError,
+    FileLockAction,
+    FileLockInfo,
     TransferItemResult,
     TransferProgress,
     TransferReport,
@@ -39,6 +41,7 @@ class ActionHostProtocol(Protocol):
     def record_activity(self, hotkey: str, action_label: str, summary: str, success: bool) -> None: ...
     def request_confirmation_sync(self, title: str, action_label: str, detail_message: str) -> bool: ...
     def request_conflict_decision_sync(self, conflict: ConflictInfo) -> ConflictDecision: ...
+    def request_file_lock_decision_sync(self, lock_info: FileLockInfo) -> FileLockAction: ...
     def request_destination_folder_sync(self, title: str, initial_dir: str = "") -> str | None: ...
     def request_create_folder_name_sync(self, parent_dir: str) -> tuple[str, bool] | None: ...
     def offer_admin_restart(self) -> bool: ...
@@ -245,6 +248,7 @@ class ActionDispatcher:
                 self._host.update_transfer_progress(transfer_id, progress)
 
         conflict_resolver = self._host.request_conflict_decision_sync
+        lock_resolver = self._host.request_file_lock_decision_sync
 
         try:
             report = execute_transfer(
@@ -254,6 +258,7 @@ class ActionDispatcher:
                 progress_callback=_on_progress,
                 cancel_event=cancel_event,
                 conflict_resolver=conflict_resolver,
+                lock_resolver=lock_resolver,
             )
             if progress_opened:
                 self._host.finish_transfer_progress(transfer_id, report)

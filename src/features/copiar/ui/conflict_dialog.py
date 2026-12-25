@@ -27,7 +27,7 @@ from src.features.copiar.ui.conflict_media import (
     format_spanish_date,
     load_item_preview_pixmap,
 )
-from src.ui.components import ElidedPathLabel
+from src.ui.components import ElidedPathLabel, install_center_on_show
 from src.ui.theme import apply_windows_titlebar_theme, build_stylesheet
 
 
@@ -66,6 +66,7 @@ class FileConflictDialog(QDialog):
         self._build_ui(palette)
         self.adjustSize()
         apply_windows_titlebar_theme(self, is_dark)
+        install_center_on_show(self)
 
     @property
     def decision(self) -> ConflictDecision:
@@ -210,15 +211,15 @@ class FileConflictDialog(QDialog):
             ),
         ]
 
-        btn_bg = "#2B3240" if self._is_dark else p["surface_alt"]
-        btn_hover = "#364154" if self._is_dark else p["accent_soft"]
-        btn_border = "#3C4658" if self._is_dark else p["border"]
+        btn_bg = p["surface"]
+        btn_hover = p["hover"]
+        btn_border = p["border"]
         batch_qss = (
             f"QPushButton {{ background-color: {btn_bg}; color: {p['fg']}; "
             f"border: 1px solid {btn_border}; border-radius: 6px; "
-            "padding: 9px 12px; font-size: 9pt; font-weight: 600; }}"
-            f"QPushButton:hover {{ background-color: {btn_hover}; border-color: {p['accent']}; }}"
-            f"QPushButton:disabled {{ color: {p['muted']}; background-color: {p['surface']}; }}"
+            "padding: 8px 12px; font-size: 9pt; font-weight: 500; }}"
+            f"QPushButton:hover {{ background-color: {btn_hover}; border-color: {p['border_hover']}; }}"
+            f"QPushButton:disabled {{ color: {p['dim_fg']}; background-color: {p['surface_alt']}; }}"
         )
 
         for row, col, text, action, tip, enabled in batch_specs:
@@ -312,7 +313,7 @@ class FileConflictDialog(QDialog):
         thumb = QLabel()
         thumb.setFixedSize(46, 46)
         thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        thumb_bg = "#202632" if self._is_dark else palette["surface_alt"]
+        thumb_bg = palette["surface_alt"]
         thumb.setStyleSheet(
             f"background-color: {thumb_bg}; border: 1px solid {palette['border']};"
             "border-radius: 6px;"
@@ -372,7 +373,7 @@ class FileConflictDialog(QDialog):
         """Build the full-width 5-button icon+label action bar matching the reference design."""
         conflict = self._conflict
         strip = QFrame()
-        strip_bg = "#252B37" if self._is_dark else p["surface_alt"]
+        strip_bg = p["surface_alt"]
         strip.setStyleSheet(
             f"QFrame {{ background-color: {strip_bg}; "
             f"border-top: 1px solid {p['border']}; border-bottom: 1px solid {p['border']}; }}"
@@ -438,7 +439,7 @@ class FileConflictDialog(QDialog):
             ),
         ]
 
-        tile_hover = "#323B4D" if self._is_dark else p["accent_soft"]
+        tile_hover = p["hover"]
 
         for icon_kind, label, action, apply_all, is_featured, enabled, tooltip in tile_specs:
             btn = QToolButton()

@@ -38,6 +38,7 @@ PERMISOS LEGALES, PRIVACIDAD Y LICENCIAS DE TERCEROS
 2. PERMISOS DEL SISTEMA UTILIZADOS
 • API Win32 RegisterHotKey: Escucha únicamente las combinaciones exactas que usted registra (sin keylogger ni hooks globales de teclado).
 • Puente de exploradores de archivos: Usa COM Shell.Application para el Explorador de Windows y Escritorio, lectura directa de lista Win32 para Everything y captura temporal restaurada del portapapeles (`CF_HDROP`) para otros exploradores (Files, Total Commander, Directory Opus, etc.) únicamente cuando usted dispara un atajo de archivos.
+• Windows Restart Manager (`rstrtmgr.dll`): Se consulta localmente solo cuando un archivo está bloqueado/en uso durante una transferencia para indicarle qué programa lo mantiene abierto y ofrecerle Reintentar o Cancelar.
 • Inicio con Windows: Solo se registra en HKCU\\...\\Run o en el Programador de Tareas si usted activa explícitamente "Iniciar con Windows".
 • Comandos de sesión/energía de Windows: Solo se invocan cuando usted activa un atajo configurado para bloquear, suspender, reiniciar o apagar.
 

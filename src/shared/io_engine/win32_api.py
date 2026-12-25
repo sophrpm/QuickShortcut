@@ -293,12 +293,18 @@ def map_win32_error(win_err: int, path_str: str) -> Exception:
     """Map a Win32 error code into a standard Python exception with Spanish details."""
     if win_err == ERROR_REQUEST_ABORTED:
         return IOTransferCancelledError("Transferencia cancelada por el usuario.")
-    if win_err in (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION):
-        return PermissionError(
+    if win_err in (ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION):
+        from src.shared.io_engine.file_locks import FileInUseError
+
+        return FileInUseError(path_str, winerror=win_err)
+    if win_err == ERROR_ACCESS_DENIED:
+        err = PermissionError(
             errno.EACCES,
             f"Archivo bloqueado o sin permisos (Win32 {win_err})",
             path_str,
         )
+        err.winerror = win_err
+        return err
     if win_err == ERROR_DISK_FULL:
         return OSError(errno.ENOSPC, "Espacio insuficiente en el disco destino.", path_str)
     if win_err in (ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quickshortcut"
-version = "1.1.2"
+version = "1.2.0"
 description = "Aplicación modular y ultrarrápida de escritorio para Windows con atajos globales para mover/copiar (200-300+ MB/s), crear carpetas, Syncer, programas, ventanas y energía."
 readme = "README.md"
 requires-python = ">=3.11"

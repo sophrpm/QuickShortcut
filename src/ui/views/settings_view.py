@@ -6,12 +6,10 @@ from typing import Callable
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -21,7 +19,13 @@ from PySide6.QtWidgets import (
 )
 
 from src.config.models import AppSettings
-from src.ui.components import AnimatedToggleSwitch
+from src.ui.components import (
+    AnimatedToggleSwitch,
+    pick_open_file_dialog,
+    pick_save_file_dialog,
+    show_info_message,
+    show_warning_message,
+)
 from src.ui.theme import create_vector_icon
 
 class SettingsView(QWidget):
@@ -49,6 +53,7 @@ class SettingsView(QWidget):
         self._switches: list[AnimatedToggleSwitch] = []
         self._back_btn: QPushButton | None = None
         self._startup_switch: AnimatedToggleSwitch | None = None
+        self._start_in_tray_switch: AnimatedToggleSwitch | None = None
         self._confirm_power_switch: AnimatedToggleSwitch | None = None
         self._universal_explorer_switch: AnimatedToggleSwitch | None = None
         self._sync_recycle_switch: AnimatedToggleSwitch | None = None
@@ -70,6 +75,7 @@ class SettingsView(QWidget):
         self._draft = AppSettings(
             theme=settings.theme,
             run_on_startup=startup_active,
+            start_in_tray=settings.start_in_tray,
             confirm_all_actions=settings.confirm_all_actions,
             confirm_power_actions=settings.confirm_power_actions,
             universal_explorer_support=settings.universal_explorer_support,
@@ -83,6 +89,8 @@ class SettingsView(QWidget):
         )
         if self._startup_switch is not None:
             self._startup_switch.set_checked_silent(self._draft.run_on_startup)
+        if self._start_in_tray_switch is not None:
+            self._start_in_tray_switch.set_checked_silent(self._draft.start_in_tray)
         if self._confirm_power_switch is not None:
             self._confirm_power_switch.set_checked_silent(self._draft.confirm_power_actions)
         if self._universal_explorer_switch is not None:
@@ -138,7 +146,7 @@ class SettingsView(QWidget):
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
         title_lbl = QLabel("Configuración")
-        title_lbl.setStyleSheet("font-size: 19pt; font-weight: 700;")
+        title_lbl.setStyleSheet("font-size: 16pt; font-weight: 600;")
         sub_lbl = QLabel(
             "Inicio automático con Windows, seguridad, exploradores y respaldos locales."
         )
@@ -187,8 +195,16 @@ class SettingsView(QWidget):
         self._startup_switch = self._add_toggle_row(
             body,
             title="Iniciar automáticamente con Windows (Run on Startup)",
-            subtitle="Registra QuickShortcut para iniciarse automáticamente en la bandeja del sistema al encender tu PC.",
+            subtitle="Registra QuickShortcut para iniciarse automáticamente al encender tu PC.",
             on_change=self._set_startup_draft,
+        )
+
+        # Start Minimized in System Tray Toggle
+        self._start_in_tray_switch = self._add_toggle_row(
+            body,
+            title="Iniciar en la bandeja del sistema (minimizado)",
+            subtitle="Al abrir QuickShortcut, inicia en segundo plano directamente en la bandeja del sistema sin mostrar la ventana principal.",
+            on_change=self._set_start_in_tray_draft,
         )
 
         self._add_divider(body)
@@ -409,6 +425,9 @@ class SettingsView(QWidget):
     def _set_startup_draft(self, value: bool) -> None:
         self._draft.run_on_startup = value
 
+    def _set_start_in_tray_draft(self, value: bool) -> None:
+        self._draft.start_in_tray = value
+
     def _set_confirm_power_draft(self, value: bool) -> None:
         self._draft.confirm_power_actions = value
 
@@ -428,38 +447,40 @@ class SettingsView(QWidget):
         self._draft.sync_default_exclusions = value.strip()
 
     def _handle_export(self) -> None:
-        file_path, _ = QFileDialog.getSaveFileName(
+        file_path = pick_save_file_dialog(
             self,
             "Exportar configuración de QuickShortcut",
             "quickshortcut_backup.json",
-            "Archivo JSON (*.json)",
+            "Archivo JSON (*.json);;Todos los archivos (*.*)",
+            palette=self._palette,
         )
         if not file_path:
             return
         ok, msg = self._on_export_config(file_path)
         if ok:
-            QMessageBox.information(self, "Perfil exportado", msg)
+            show_info_message(self, "Perfil exportado", msg)
         else:
-            QMessageBox.warning(self, "Error al exportar", msg)
+            show_warning_message(self, "Error al exportar", msg)
 
     def _handle_import(self) -> None:
-        file_path, _ = QFileDialog.getOpenFileName(
+        file_path = pick_open_file_dialog(
             self,
             "Importar configuración de QuickShortcut",
             "",
-            "Archivo JSON (*.json)",
+            "Archivo JSON (*.json);;Todos los archivos (*.*)",
+            palette=self._palette,
         )
         if not file_path:
             return
         ok, msg = self._on_import_config(file_path)
         if ok:
-            QMessageBox.information(self, "Perfil importado", msg)
+            show_info_message(self, "Perfil importado", msg)
         else:
-            QMessageBox.warning(self, "Error al importar", msg)
+            show_warning_message(self, "Error al importar", msg)
 
     def _save_and_return(self) -> None:
         ok, message = self._on_save_settings(self._draft)
         if not ok and message:
-            QMessageBox.warning(self, "Aviso de configuración", message)
+            show_warning_message(self, "Aviso de configuración", message)
         self._on_back()
 

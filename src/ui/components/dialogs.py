@@ -1,4 +1,4 @@
-"""Reusable modal confirmation and create-folder dialogs."""
+"""Minimalist centered modal confirmation and create-folder dialogs."""
 
 from __future__ import annotations
 
@@ -20,10 +20,12 @@ from PySide6.QtWidgets import (
 
 from src.features.carpetas import validate_folder_name
 from src.ui.components.controls import ElidedPathLabel
+from src.ui.components.positioning import install_center_on_show
 from src.ui.theme import apply_windows_titlebar_theme, build_stylesheet, create_vector_icon
 
+
 class ActionConfirmationDialog(QDialog):
-    """Topmost Qt 6 confirmation dialog styled in the active blue theme."""
+    """Topmost centered Qt 6 confirmation dialog styled in the active minimalist theme."""
 
     def __init__(
         self,
@@ -43,32 +45,28 @@ class ActionConfirmationDialog(QDialog):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 20, 20, 20)
-
-        card = QFrame()
-        card.setObjectName("SurfaceCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(22, 20, 22, 20)
-        card_layout.setSpacing(12)
+        outer.setSpacing(16)
 
         badge = QLabel(action_label)
         badge.setStyleSheet(
-            f"background-color: {palette['accent_soft']}; color: {palette['accent']};"
-            f"border: 1px solid {palette['accent_border']}; border-radius: 12px;"
-            "padding: 4px 12px; font-weight: 600; font-size: 9pt;"
+            f"background-color: {palette['surface_alt']}; color: {palette['muted']};"
+            f"border: 1px solid {palette['border']}; border-radius: 4px;"
+            "padding: 3px 8px; font-weight: 600; font-size: 8.5pt;"
         )
         badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        card_layout.addWidget(badge)
+        outer.addWidget(badge)
 
         heading = QLabel("¿Confirmar ejecución del atajo?")
-        heading.setStyleSheet(f"font-size: 13pt; font-weight: 700; color: {palette['fg']};")
-        card_layout.addWidget(heading)
+        heading.setStyleSheet(f"font-size: 12.5pt; font-weight: 600; color: {palette['fg']};")
+        outer.addWidget(heading)
 
         detail = QLabel(detail_message)
         detail.setWordWrap(True)
-        detail.setStyleSheet(f"font-size: 10pt; color: {palette['muted']};")
-        card_layout.addWidget(detail)
+        detail.setStyleSheet(f"font-size: 9.5pt; color: {palette['muted']};")
+        outer.addWidget(detail)
 
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
         btn_row.addStretch()
 
         cancel_btn = QPushButton("Cancelar")
@@ -84,11 +82,11 @@ class ActionConfirmationDialog(QDialog):
         confirm_btn.clicked.connect(self.accept)
         btn_row.addWidget(confirm_btn)
 
-        card_layout.addSpacing(8)
-        card_layout.addLayout(btn_row)
-        outer.addWidget(card)
+        outer.addLayout(btn_row)
 
+        self.adjustSize()
         apply_windows_titlebar_theme(self, is_dark)
+        install_center_on_show(self)
 
     @property
     def confirmed(self) -> bool:
@@ -97,7 +95,7 @@ class ActionConfirmationDialog(QDialog):
 
 
 class CreateFolderDialog(QDialog):
-    """Topmost Qt 6 modal prompt asking for the new directory name inside ``parent_dir``."""
+    """Topmost centered Qt 6 modal prompt asking for the new directory name inside ``parent_dir``."""
 
     def __init__(
         self,
@@ -119,57 +117,44 @@ class CreateFolderDialog(QDialog):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 20, 20, 20)
-
-        card = QFrame()
-        card.setObjectName("SurfaceCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(22, 20, 22, 20)
-        card_layout.setSpacing(10)
-
-        badge = QLabel("📁  Crear carpeta")
-        badge.setStyleSheet(
-            f"background-color: {palette['accent_soft']}; color: {palette['accent']};"
-            f"border: 1px solid {palette['accent_border']}; border-radius: 12px;"
-            "padding: 4px 12px; font-weight: 600; font-size: 9pt;"
-        )
-        badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        card_layout.addWidget(badge)
+        outer.setSpacing(12)
 
         heading = QLabel("Nombre del nuevo directorio")
-        heading.setStyleSheet(f"font-size: 13pt; font-weight: 700; color: {palette['fg']};")
-        card_layout.addWidget(heading)
+        heading.setStyleSheet(f"font-size: 12.5pt; font-weight: 600; color: {palette['fg']};")
+        outer.addWidget(heading)
 
         loc_box = QFrame()
         loc_box.setObjectName("PathBox")
         loc_row = QHBoxLayout(loc_box)
         loc_row.setContentsMargins(10, 7, 10, 7)
-        loc_row.setSpacing(7)
+        loc_row.setSpacing(8)
         loc_icon = QLabel()
         loc_icon.setFixedSize(15, 15)
         loc_icon.setPixmap(create_vector_icon("folder", palette["muted"], 15).pixmap(15, 15))
         loc_row.addWidget(loc_icon)
         loc_lbl = ElidedPathLabel(str(self._parent_dir))
-        loc_lbl.setStyleSheet(f"font-size: 9pt; color: {palette['muted']};")
+        loc_lbl.setStyleSheet(f"font-size: 8.8pt; color: {palette['muted']};")
         loc_row.addWidget(loc_lbl, 1)
-        card_layout.addWidget(loc_box)
+        outer.addWidget(loc_box)
 
         self._name_edit = QLineEdit()
         self._name_edit.setPlaceholderText("Ej. Nuevo Proyecto  o  2026/Facturas")
         self._name_edit.textChanged.connect(self._refresh_validation)
         self._name_edit.returnPressed.connect(self._handle_submit)
-        card_layout.addWidget(self._name_edit)
+        outer.addWidget(self._name_edit)
 
         self._status_lbl = QLabel("Puedes crear subcarpetas separando con / o \\.")
         self._status_lbl.setWordWrap(True)
         self._status_lbl.setStyleSheet(f"font-size: 8.5pt; color: {palette['muted']};")
-        card_layout.addWidget(self._status_lbl)
+        outer.addWidget(self._status_lbl)
 
         self._open_after_chk = QCheckBox("Abrir carpeta creada en el Explorador")
         self._open_after_chk.setCursor(Qt.CursorShape.PointingHandCursor)
         self._open_after_chk.setStyleSheet(f"font-size: 9pt; color: {palette['fg']};")
-        card_layout.addWidget(self._open_after_chk)
+        outer.addWidget(self._open_after_chk)
 
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
         btn_row.addStretch()
 
         cancel_btn = QPushButton("Cancelar")
@@ -186,11 +171,12 @@ class CreateFolderDialog(QDialog):
         self._create_btn.clicked.connect(self._handle_submit)
         btn_row.addWidget(self._create_btn)
 
-        card_layout.addSpacing(6)
-        card_layout.addLayout(btn_row)
-        outer.addWidget(card)
+        outer.addSpacing(4)
+        outer.addLayout(btn_row)
 
+        self.adjustSize()
         apply_windows_titlebar_theme(self, is_dark)
+        install_center_on_show(self)
         self._name_edit.setFocus()
 
     @property
@@ -212,27 +198,28 @@ class CreateFolderDialog(QDialog):
             self._status_lbl.setStyleSheet(f"font-size: 8.5pt; color: {p['muted']};")
             return
 
+        warn_col = p.get("warning", p["accent"])
         try:
             segments = validate_folder_name(cleaned)
         except ValueError as exc:
             self._create_btn.setEnabled(False)
-            self._status_lbl.setText(f"⚠  {exc}")
+            self._status_lbl.setText(str(exc))
             self._status_lbl.setStyleSheet(
-                f"font-size: 8.5pt; font-weight: 600; color: {p['accent']};"
+                f"font-size: 8.5pt; font-weight: 600; color: {warn_col};"
             )
             return
 
         candidate = self._parent_dir.joinpath(*segments)
         if candidate.exists():
             self._create_btn.setEnabled(False)
-            self._status_lbl.setText(f"⚠  Ya existe '{candidate.name}' en esta ubicación.")
+            self._status_lbl.setText(f"Ya existe '{candidate.name}' en esta ubicación.")
             self._status_lbl.setStyleSheet(
-                f"font-size: 8.5pt; font-weight: 600; color: {p['accent']};"
+                f"font-size: 8.5pt; font-weight: 600; color: {warn_col};"
             )
             return
 
         self._create_btn.setEnabled(True)
-        self._status_lbl.setText(f"✓  Se creará: {candidate}")
+        self._status_lbl.setText(f"Se creará: {candidate}")
         self._status_lbl.setStyleSheet(
             f"font-size: 8.5pt; font-weight: 600; color: {p['status_active']};"
         )
